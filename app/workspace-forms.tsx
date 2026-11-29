@@ -13,7 +13,7 @@ const permanentDeletionTitles = {
 } as const;
 const titles = {
   ...permanentDeletionTitles,
-  entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação',
+  accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação',
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Cadastrar conversão', profile:'Configurar perfil',
   calendar:'Calendário do mês', holiday:'Novo feriado', publish:'Salvar versão da programação', duplicate:'Vincular entregas',
   receiptDetails:'Detalhes do recebimento', revoke:'Revogar acesso', resetPassword:'Redefinir senha', setProfileActive:'Desativar acesso', setHolidayActive:'Desativar feriado'
@@ -24,7 +24,7 @@ const catalogOperations = {
   conversion:{editTitle:'Editar conversão',deleteTitle:'Excluir conversão',deleteAction:'deleteConversion',subject:'a conversão'},
   holiday:{editTitle:'Editar feriado',deleteTitle:'Excluir feriado',deleteAction:'deleteHoliday',subject:'o feriado'}
 };
-export type Operation = {id?:string;scope?:Scope;remove?:boolean} & (
+export type Operation = {id?:string;entryId?:string;deliveryId?:string;scope?:Scope;remove?:boolean} & (
   {kind:Exclude<keyof typeof titles,'setProfileActive'|'setHolidayActive'|'clearHistory'>} | {kind:'setProfileActive'|'setHolidayActive';id:string;active:boolean} | {kind:'clearHistory';historyIds:string[]}
 );
 const accessOptions = {
@@ -71,7 +71,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
   const {kind,id,scope:previousScope} = operation;
   const catalog = kind==='material'||kind==='supplier'||kind==='conversion'||kind==='holiday' ? catalogOperations[kind] : undefined;
   const deleting = Boolean(catalog && operation.remove);
-  const initial = data.entries.find(e=>e.id===id);
+  const linkedDelivery = data.shipments.find(s=>s.id===operation.deliveryId);
+  const initial = data.entries.find(e=>e.id===(operation.entryId ?? linkedDelivery?.entry ?? id));
   const shipment = data.shipments.find(e=>e.id===id);
   const receipt = data.receipts.find(e=>e.id===id);
   const existingProfile = data.profiles.find(e=>e.email===id);
@@ -79,8 +80,16 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
   const existingMaterial = kind==='material' ? data.materials.find(m=>m.id===id) : undefined;
   const existingSupplier = kind==='supplier' && id ? getSupplierDetails(data,id) : undefined;
   const existingConversion = kind==='conversion' && previousScope ? data.conversions.find(c=>c.supplier===previousScope.supplier&&c.material===previousScope.material) : undefined;
-  const movement = kind==='shipment' ? shipment : kind==='receipt' ? receipt : undefined;
+  const movement = kind==='shipment' ? shipment : kind==='receipt' ? receipt ?? linkedDelivery : undefined;
   const editingReceipt = kind==='receipt' ? receipt : undefined;
+  const approvedDelivery = editingReceipt?.shipment ? data.shipments.find(s=>s.id===editingReceipt.shipment) : undefined;
+  const receiptEntryId = (linkedDelivery ?? approvedDelivery)?.entry;
+  const lockedEntryId = operation.entryId ?? receiptEntryId ?? (kind==='shipment' ? shipment?.entry : undefined);
+  const convertibleDelivery = linkedDelivery && (
+    data.materials.some(m=>m.id===linkedDelivery.material && m.unit===linkedDelivery.unit) ||
+    data.conversions.some(c=>c.material===linkedDelivery.material && c.supplier===linkedDelivery.supplier && c.unit===linkedDelivery.unit)
+  );
+  const [closeLinkedBalance,setCloseLinkedBalance] = useState(editingReceipt?.allocations[0]?.close ?? false);
   const initialScope = kind==='conversion' ? previousScope : movement ?? initial;
   const calendar = getCalendar(data,month);
   const existingHoliday = (kind==='holiday'||kind==='setHolidayActive') && id ? listHolidays(data).find(holiday=>holiday.date===id) : undefined;
@@ -89,8 +98,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
   const [dailyQuantities,setDailyQuantities] = useState<Record<string,string>>({});
   const [supplier,setSupplier] = useState(initialScope?.supplier || '');
   const [material,setMaterial] = useState(initialScope?.material || '');
-  const [unit,setUnit] = useState(movement?.unit ?? '');
-  const [quantity,setQuantity] = useState(movement ? quantityInputValue(movement.quantity) : '');
+  const [unit,setUnit] = useState(linkedDelivery && !convertibleDelivery ? '' : movement?.unit ?? '');
+  const [quantity,setQuantity] = useState(movement && (!linkedDelivery || convertibleDelivery) ? quantityInputValue(movement.quantity) : '');
   const [nf,setNf] = useState(movement?.nf ?? '');
   const [role,setRole] = useState<Profile['role']>(existingProfile?.role ?? 'partner');
   const needsScopes = role==='partner';
@@ -124,15 +133,16 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
   const balanceFor = (entry:Data['entries'][number]) => round(entry.quantity-received(data,entry.id)+(previousAllocations.get(entry.id)?.quantity ?? 0));
   const available = data.entries.filter(entry=>entry.supplier===supplier && entry.material===material &&
     (previousAllocations.has(entry.id) || (!entry.canceled && !entry.closed && balanceFor(entry)>0))).sort((a,b)=>a.date.localeCompare(b.date));
-  const shipmentOptions = data.shipments.filter(s=>s.supplier===supplier&&s.material===material&&!s.duplicateOf);
+  const shipmentOptions = data.shipments.filter(s=>s.supplier===supplier&&s.material===material&&!s.duplicateOf && (!s.entry || s.id===linkedDelivery?.id || s.id===approvedDelivery?.id));
   const kindsWithScope = ['receipt','entry','entryMonth','shipment','conversion'];
   const scoped = !deleting && kindsWithScope.includes(kind);
-  const title = catalog && deleting ? catalog.deleteTitle : catalog && (id || previousScope) ? catalog.editTitle :
+  const linkedEntry = data.entries.find(e=>e.id===lockedEntryId);
+  const title = linkedDelivery ? 'Aprovar entrega' : catalog && deleting ? catalog.deleteTitle : catalog && (id || previousScope) ? catalog.editTitle :
     kind==='profile'&&existingProfile ? 'Editar perfil' : kind==='setProfileActive'&&operation.active ? 'Reativar acesso' :
     movement ? kind==='shipment'?'Editar entrega':'Editar material recebido' : kind==='setHolidayActive'&&operation.active ? 'Reativar feriado' : titles[kind];
   const permanentDeletion = Object.hasOwn(permanentDeletionTitles,kind);
   const submitLabel = deleting || permanentDeletion ? 'Confirmar exclusão' : kind==='cancel'||kind==='revoke'||kind==='setProfileActive'||kind==='setHolidayActive' ? title :
-    kind==='entryMonth' ? 'Salvar programação' : 'Salvar registro';
+    kind==='entryMonth' ? 'Salvar programação' : linkedDelivery ? 'Aprovar entrega' : kind==='accountSettings' ? 'Salvar configurações' : 'Salvar registro';
   const catalogName = kind==='material' && existingMaterial ? `${existingMaterial.name} (${existingMaterial.id})` :
     kind==='supplier' ? id : existingHoliday ? `${existingHoliday.description} (${dateLabel(existingHoliday.date)})` :
     previousScope && `${previousScope.supplier} / ${data.materials.find(m=>m.id===previousScope.material)?.name ?? previousScope.material}`;
@@ -162,7 +172,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
       planningDays.forEach(({iso})=>delete input[iso]);
       const invalid = plannedEntries.find(({quantity})=>!validPlannedQuantity(quantity));
       if (invalid || !plannedEntries.length) {
-        setError(invalid ? 'Informe uma quantidade válida para '+dateLabel(invalid.date)+'.' : 'Informe a quantidade de pelo menos um dia.');
+        setError(invalid ? 'Informe uma quantidade válida para '+dateLabel(invalid.date) : 'Informe a quantidade de pelo menos um dia');
         return;
       }
       input.days = plannedEntries;
@@ -173,10 +183,15 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
     }
     if (kind==='conversion' && deleting) Object.assign(input,previousScope);
     if (kind==='shipment'||kind==='receipt') input.quantity = amount;
+    if (kind==='shipment' && operation.entryId) input.entry = operation.entryId;
     if (kind==='receipt') input.unit = actualUnit;
     if (kind==='receipt') {
       if (editingReceipt) input.receiptId = editingReceipt.id;
-      input.allocations = allocations.map(a=>({entry:a.entry,quantity:parseQuantity(a.amount),close:a.close}));
+      if (linkedDelivery) Object.assign(input,{shipment:linkedDelivery.id,approveDelivery:true});
+      if (approvedDelivery?.entry) input.shipment = approvedDelivery.id;
+      input.allocations = lockedEntryId
+        ? [{entry:lockedEntryId,quantity:convert,close:Boolean(linkedEntry && closeLinkedBalance && convert<balanceFor(linkedEntry))}]
+        : allocations.map(a=>({entry:a.entry,quantity:parseQuantity(a.amount),close:a.close}));
       if (form.invoicedQuantity && String(form.invoicedQuantity).trim()) input.invoicedQuantity = parseQuantity(String(form.invoicedQuantity));
       else delete input.invoicedQuantity;
     }
@@ -186,16 +201,25 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
     if (kind==='profile') Object.assign(input,{role,scopes:needsScopes?scopes:[]});
     setSaving(true);
     try {await onSave(input);onClose();}
-    catch(error){setError(error instanceof Error ? error.message:'Não foi possível salvar.');}
+    catch(error){setError(error instanceof Error ? error.message:'Não foi possível salvar');}
     finally{setSaving(false);}
   }
   return <dialog ref={dialog} className={kind==='entryMonth'?'dialog planning-dialog':'dialog'} aria-labelledby="operation-title" onCancel={e=>{e.preventDefault();if(!saving)onClose();}} onClick={e=>{if(e.target===dialog.current&&!saving)onClose();}}>
     <form className="dialog-content" onSubmit={submit}>
       <div className="dialog-head"><h2 id="operation-title">{title}</h2><button type="button" className="icon-button" aria-label="Fechar" disabled={saving} onClick={onClose}><X size={20}/></button></div>
       <div className="form-content">
+        {kind==='accountSettings'&&<div className="form-grid">
+          <Field label="Nome"><input name="name" defaultValue={profile.name} required maxLength={180} autoComplete="name"/></Field>
+          <Field label="E-mail"><input name="email" type="email" defaultValue={profile.email} required maxLength={180} autoComplete="email"/></Field>
+          {!demo && <>
+            <Field label="Senha atual" wide><input name="currentPassword" type="password" autoComplete="current-password" required/></Field>
+            <Field label="Nova senha (opcional)"><input name="password" type="password" autoComplete="new-password"/></Field>
+            <Field label="Confirme a nova senha"><input name="confirmation" type="password" autoComplete="new-password"/></Field>
+          </>}
+        </div>}
         {scoped && <div className="form-grid">
-          <Field label="Fornecedor"><select value={supplier} required onChange={e=>changeSupplier(e.target.value)}><option value="">Selecione um fornecedor</option>{data.suppliers.filter(s=>hasOperationalAccess(profile)||profile.scopes.some(p=>p.supplier===s)).map(s=><option key={s}>{s}</option>)}</select></Field>
-          <Field label="Material"><select value={material} required onChange={e=>changeScope(supplier,e.target.value)}><option value="">Selecione um material</option>{data.materials.filter(m=>allowed(profile,{supplier,material:m.id})).map(m=><option key={m.id} value={m.id}>{m.name} · {m.id}{kind==='entryMonth' ? ' · '+m.unit : ''}</option>)}</select></Field>
+          <Field label="Fornecedor"><select value={supplier} disabled={Boolean(lockedEntryId)} required onChange={e=>changeSupplier(e.target.value)}><option value="">Selecione um fornecedor</option>{data.suppliers.filter(s=>hasOperationalAccess(profile)||profile.scopes.some(p=>p.supplier===s)).map(s=><option key={s}>{s}</option>)}</select></Field>
+          <Field label="Material"><select value={material} disabled={Boolean(lockedEntryId)} required onChange={e=>changeScope(supplier,e.target.value)}><option value="">Selecione um material</option>{data.materials.filter(m=>allowed(profile,{supplier,material:m.id})).map(m=><option key={m.id} value={m.id}>{m.name} · {m.id}{kind==='entryMonth' ? ' · '+m.unit : ''}</option>)}</select></Field>
         </div>}
         {kind==='entryMonth'&&<fieldset className="planning-calendar" disabled={!canSchedule || saving}>
           <legend>{monthLabel(month)}</legend>
@@ -204,7 +228,9 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
               {['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'].map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
               {planningDays.map(({iso,day,weekday})=>{
                 const holiday = calendar.holidays.includes(iso);
-                return <label key={iso} className={holiday?'planning-day planning-holiday':'planning-day'}
+                const weekend = weekday===0 || weekday===6;
+                const dayClass = holiday ? 'planning-holiday' : weekend ? 'planning-weekend' : '';
+                return <label key={iso} className={`planning-day ${dayClass}`.trimEnd()}
                   style={day===1 ? {gridColumnStart:weekday+1} : undefined}>
                   <span>Dia {String(day).padStart(2,'0')}</span>
                   <input name={iso} inputMode="decimal" maxLength={18} placeholder="0,000" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
@@ -217,8 +243,9 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
         </fieldset>}
         {kind==='entry'&&<div className="form-grid"><Field label="Data prevista"><Input name="date" type="date" initial={initial?.date || month+'-01'}/></Field><Field label={chosen?'Quantidade programada ('+chosen.unit+')':'Quantidade programada'}><Quantity initial={initial?.quantity}/></Field></div>}
         {(kind==='receipt'||kind==='shipment')&&<>
+          {linkedEntry&&<p>Linha da programação de {dateLabel(linkedEntry.date)}{operation.entryId ? ' · Aguardará aprovação em Recebidos' : ''}</p>}
           <div className="form-grid">
-            {kind==='receipt'&&<Field label="Data real do recebimento"><Input name="date" type="date" initial={receipt?.date ?? today()}/></Field>}
+            {kind==='receipt'&&<Field label="Data real do recebimento"><Input name="date" type="date" initial={receipt?.date ?? (linkedDelivery ? deliveryDate(linkedDelivery) : today())}/></Field>}
             <Field label={kind==='receipt'?'Quantidade recebida':'Quantidade na nota fiscal'}><input value={quantity} onChange={e=>setQuantity(e.target.value)} inputMode="decimal" placeholder="0,000" required/></Field>
             {kind==='shipment' ? <Field label="Unidade na nota fiscal"><CatalogUnitSelect initial={shipment?.unit}/></Field> :
               <Field label="Unidade"><select value={actualUnit} onChange={e=>setUnit(e.target.value)} required><option value="">Selecione</option>{unitOptions.map(u=><option key={u}>{u}</option>)}</select></Field>}
@@ -231,10 +258,17 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
             </>}
             {kind==='receipt'&&<>
               {nf.trim()&&<Field label={actualUnit?'Quantidade na NF ('+actualUnit+')':'Quantidade na NF'}><input name="invoicedQuantity" defaultValue={editingReceipt?.invoicedQuantity===undefined ? undefined : quantityInputValue(editingReceipt.invoicedQuantity)} inputMode="decimal" placeholder="Opcional"/></Field>}
-              <Field label="Entrega correspondente" wide><select name="shipment" defaultValue={editingReceipt?.shipment ?? ''}><option value="">Sem vínculo com uma entrega</option>{shipmentOptions.map(s=><option key={s.id} value={s.id}>{dateLabel(deliveryDate(s))} · {fmt(s.quantity)} {s.unit} · {s.nf?'NF '+s.nf:s.author}</option>)}</select></Field></>}
+              <Field label="Entrega correspondente" wide><select name="shipment" disabled={Boolean(lockedEntryId)} defaultValue={linkedDelivery?.id ?? editingReceipt?.shipment ?? ''}><option value="">Sem vínculo com uma entrega</option>{shipmentOptions.map(s=><option key={s.id} value={s.id}>{dateLabel(deliveryDate(s))} · {fmt(s.quantity)} {s.unit} · {s.nf?'NF '+s.nf:s.author}</option>)}</select></Field></>}
           </div>
-          {kind==='receipt'&& <div className="allocation">
-            <div className="allocation-title"><div><h3>Baixas na programação</h3><p>Selecione as linhas e distribua a quantidade recebida.</p></div></div>
+          {kind==='receipt'&&lockedEntryId&&<div className="allocation">
+            <h3>Baixa na programação</h3>
+            {linkedDelivery&&<p>Quantidade informada na entrega: {fmt(linkedDelivery.quantity)} {linkedDelivery.unit}</p>}
+            <p>Total para baixar: {convert>0 ? fmt(convert) : '0'} {chosen?.unit}</p>
+            {linkedEntry && convert>0 && balanceFor(linkedEntry)>convert&&
+              <label className="check"><input type="checkbox" checked={closeLinkedBalance} onChange={e=>setCloseLinkedBalance(e.target.checked)}/> Encerrar saldo restante</label>}
+          </div>}
+          {kind==='receipt'&&!lockedEntryId&& <div className="allocation">
+            <div className="allocation-title"><div><h3>Baixas na programação</h3><p>Selecione as linhas e distribua a quantidade recebida</p></div></div>
             <div className="conversion-summary"><span>Total para baixar <strong>{convert>0?fmt(convert):'0'} {chosen?.unit}</strong></span>{factor&&<span>Fator aplicado <strong>{factor.operation==='divide'?'÷':'×'} {fmt(factor.factor,8)}</strong></span>}<span>Distribuído <strong>{fmt(distributed)} {chosen?.unit}</strong></span></div>
             {allocations.map((a,i)=>{
               const entry=available.find(e=>e.id===a.entry);
@@ -246,7 +280,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
                 {allocations.length>1&&<button type="button" className="icon-button danger" aria-label="Remover baixa" onClick={()=>setAllocations(allocations.filter((_,index)=>index!==i))}><Trash2 size={17}/></button>}
               </div>
               {entry&&difference>0&&a.amount&&<label className="check"><input type="checkbox" checked={a.close} onChange={e=>updateAllocation(i,{close:e.target.checked})}/> Encerrar saldo restante de {fmt(difference)} {chosen?.unit}</label>}
-              {entry&&difference<0&&<p className="info">Entrega a mais de {fmt(-difference)} {chosen?.unit}. A linha será encerrada.</p>}
+              {entry&&difference<0&&<p className="info">Entrega a mais de {fmt(-difference)} {chosen?.unit} — a linha será encerrada</p>}
               </div>;
             })}
             <button type="button" className="text-button" disabled={available.length<=allocations.length} onClick={()=>setAllocations([...allocations,{entry:'',amount:'',close:false}])}><Plus size={15}/> Adicionar outra linha</button>
@@ -308,25 +342,25 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
           <Field label="Nome do feriado" wide><Input name="description" placeholder="Descreva o feriado" initial={existingHoliday?.description}/></Field>
         </div>}
         {permanentDeletion&&<>
-          {kind==='deleteEntry'&&<p>A programação de <strong>{initial?.supplier}</strong> em {initial && dateLabel(initial.date)} será removida também das versões de PDF disponíveis no portal. Exclua os recebimentos vinculados primeiro.</p>}
-          {(kind==='deleteShipment'||kind==='deleteShipmentLogged')&&<p>A entrega de <strong>{shipment?.supplier}</strong> em {shipment && dateLabel(deliveryDate(shipment))} será excluída. Os registros vinculados serão mantidos e ficarão sem o vínculo com essa entrega.</p>}
-          {(kind==='deleteReceipt'||kind==='deleteReceiptLogged')&&<p>O recebimento de <strong>{receipt?.supplier}</strong> em {receipt && dateLabel(receipt.date)} será excluído e suas baixas serão estornadas.</p>}
+          {kind==='deleteEntry'&&<p>A programação de <strong>{initial?.supplier}</strong> em {initial && dateLabel(initial.date)} será removida também das versões de PDF disponíveis no portal — exclua as entregas e os recebimentos vinculados primeiro</p>}
+          {(kind==='deleteShipment'||kind==='deleteShipmentLogged')&&<p>A entrega de <strong>{shipment?.supplier}</strong> em {shipment && dateLabel(deliveryDate(shipment))} será excluída — os registros vinculados serão mantidos e ficarão sem o vínculo com essa entrega</p>}
+          {(kind==='deleteReceipt'||kind==='deleteReceiptLogged')&&<p>O recebimento de <strong>{receipt?.supplier}</strong> em {receipt && dateLabel(receipt.date)} será excluído e suas baixas serão estornadas</p>}
           {kind==='clearHistory'&&<p>{operation.historyIds.length===1
-            ? 'O registro selecionado será apagado do histórico.'
-            : `Os ${operation.historyIds.length} registros selecionados serão apagados do histórico.`}</p>}
+            ? 'O registro selecionado será apagado do histórico'
+            : `Os ${operation.historyIds.length} registros selecionados serão apagados do histórico`}</p>}
           {kind!=='deleteShipmentLogged'&&kind!=='deleteReceiptLogged'&&
-            <p>Esta exclusão é definitiva e não gera um novo registro no histórico.</p>}
+            <p>Esta exclusão é definitiva e não gera um novo registro no histórico</p>}
         </>}
-        {kind==='cancel'&&<p>Cancelar a programação de {initial?.supplier} em {initial?dateLabel(initial.date):''}? O registro ficará disponível no histórico.</p>}
-        {kind==='publish'&&<p>Salvar uma versão de {monthLabel(month)} para divulgação? Ela preservará as quantidades, os materiais e o calendário atuais.</p>}
+        {kind==='cancel'&&<p>Cancelar a programação de {initial?.supplier} em {initial?dateLabel(initial.date):''}? O registro ficará disponível no histórico</p>}
+        {kind==='publish'&&<p>Salvar uma versão de {monthLabel(month)} para divulgação? Ela preservará as quantidades, os materiais e o calendário atuais</p>}
         {kind==='resetPassword'&&<>
           <p>Defina uma senha temporária para <b>{existingProfile?.email}</b></p>
           <Field label="Nova senha temporária"><input name="password" type="password" autoComplete="new-password" placeholder="Informe a nova senha temporária" required/></Field>
         </>}
         {kind==='revoke'&&<p>Revogar o acesso de <b>{existingProfile?.name}</b>? O histórico dos lançamentos continuará disponível</p>}
-        {kind==='setProfileActive'&&<p>{title} de <strong>{existingProfile?.name}</strong>? {!operation.active&&'As sessões desse perfil serão encerradas.'}</p>}
+        {kind==='setProfileActive'&&<p>{title} de <strong>{existingProfile?.name}</strong>? {!operation.active&&'As sessões desse perfil serão encerradas'}</p>}
         {kind==='setHolidayActive'&&<p>{title} <strong>{catalogName}</strong>?</p>}
-        {kind==='duplicate'&&<><p>Selecione a entrega principal desta carga. O registro de {shipment?.author} permanecerá no histórico e será contado junto dela.</p>
+        {kind==='duplicate'&&<><p>Selecione a entrega principal desta carga — o registro de {shipment?.author} permanecerá no histórico e será contado junto dela</p>
           <Field label="Entrega principal"><select name="target" required><option value="">Selecione</option>{data.shipments.filter(s=>s.id!==id&&s.supplier===shipment?.supplier&&s.material===shipment?.material&&!s.duplicateOf).map(s=><option key={s.id} value={s.id}>{dateLabel(deliveryDate(s))} · {fmt(s.quantity)} {s.unit} · {s.author}{s.nf?' · NF '+s.nf:''}</option>)}</select></Field></>}
         {kind==='receiptDetails'&&receipt&&<div className="details">
           <p><strong>{data.materials.find(m=>m.id===receipt.material)?.name}</strong> · {receipt.supplier} · {dateLabel(receipt.date)}</p>
@@ -344,7 +378,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave}
         {kind==='entryMonth'&&<output className="planning-total">{canSchedule
           ? <>Total informado<strong>{fmt(plannedTotal)}{chosen ? ' '+chosen.unit : ''}</strong></>
           : 'Selecione o fornecedor e o material para preencher as quantidades'}</output>}
-        {kind==='holiday'&&!deleting&&annualHoliday&&<small className="holiday-note">O ano escolhido não afeta a recorrência.</small>}
+        {kind==='holiday'&&!deleting&&annualHoliday&&<small className="holiday-note">O ano escolhido não afeta a recorrência</small>}
         <button type="button" className="button" disabled={saving} onClick={onClose}>{readonly?'Fechar':'Cancelar'}</button>
         {!readonly&&<button type="submit" className="button primary" disabled={saving}>{saving ? deleting||permanentDeletion?'Excluindo…':'Salvando…' : submitLabel}</button>}</div>
     </form>

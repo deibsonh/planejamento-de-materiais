@@ -5,7 +5,7 @@ import { apply, profileActions } from '@/lib/actions';
 import { allowed, canManageProfiles, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, type Data, type Profile } from '@/lib/model';
 import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfiguredAdmin, load, mutate, UserError } from '@/lib/server';
 
-function visible(data:Data,profile:Profile):Data {
+function visible({bootstrapAccount: _bootstrapAccount,...data}:Data,profile:Profile):Data {
   if (hasAdministrationAccess(profile)) return {...data,profiles:canManageProfiles(profile) ? data.profiles.filter(p=>!isBootstrapAdmin(p.email)) : []};
   if (hasOperationalAccess(profile)) return {...data,supplierDetails:undefined,history:[],profiles:[],
     publications:hasPdfAccess(profile) ? data.publications : []};
@@ -27,25 +27,25 @@ export async function GET() {
       data:profile && !mustChangePassword ? visible(data,profile) : null},{headers:{'Cache-Control':'no-store'}});
   } catch (error) {
     console.error(error);
-    return NextResponse.json({error:'O ambiente precisa estar configurado para carregar os dados.'},{status:503});
+    return NextResponse.json({error:'O ambiente precisa estar configurado para carregar os dados'},{status:503});
   }
 }
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) return NextResponse.json({error:'O endereço de acesso não está autorizado.'},{status:403});
+  if (!sameOrigin(request)) return NextResponse.json({error:'O endereço de acesso não está autorizado'},{status:403});
   try {
     const input = await request.json();
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new UserError('Operação inválida.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new UserError('Operação inválida');
     const action = typeof input.action === 'string' ? input.action.trim() : '';
     const key = typeof input.id === 'string' ? input.id.trim().toLowerCase() : '';
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
     if (!demo && profileActions.has(action)) {
       const {data,credentials} = await load();
       const actor = await identify(data,credentials);
-      if (!canManageProfiles(actor)) throw new ForbiddenError('Seu perfil não pode gerenciar perfis de acesso.');
+      if (!canManageProfiles(actor)) throw new ForbiddenError('Seu perfil não pode gerenciar perfis de acesso');
     }
     const needsPassword = !demo && (action==='resetPassword' || (action==='profile' && !key));
     const password = needsPassword && hasPassword(input.password) ? input.password : null;
-    if (needsPassword && password === null) throw new UserError('Informe a senha temporária.');
+    if (needsPassword && password === null) throw new UserError('Informe a senha temporária');
     const credential = password === null ? null : await makeCredential(password,true);
     const renamedVersion = action==='profile' && key && key!==email ? randomUUID() : null;
     delete input.password;
@@ -69,6 +69,6 @@ export async function POST(request: Request) {
   } catch (error) {
     if (!(error instanceof UserError)) console.error(error);
     const status = error instanceof ForbiddenError ? 403 : error instanceof UserError ? 400 : 500;
-    return NextResponse.json({error:error instanceof UserError ? error.message : 'Não foi possível salvar o registro.'},{status});
+    return NextResponse.json({error:error instanceof UserError ? error.message : 'Não foi possível salvar o registro'},{status});
   }
 }

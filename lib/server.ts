@@ -34,19 +34,19 @@ export class ForbiddenError extends UserError {}
 export async function identify(data:Data,credentials:Credentials,allowTemporary=false):Promise<Profile|null> {
   if (demo) {
     const selected = (await cookies()).get('planning-demo-profile')?.value;
-    if (!selected || isBootstrapAdmin(selected)) return demoProfile;
+    if (!selected || isBootstrapAdmin(selected)) return {...demoProfile,...data.bootstrapAccount};
     const profile = data.profiles.find(p=>p.email===selected);
-    if (!profile) return demoProfile;
+    if (!profile) return {...demoProfile,...data.bootstrapAccount};
     return isProfileActive(profile) ? profile : null;
   }
   const email = await readSession(credentials);
   if (!email) return null;
-  if (isConfiguredAdmin(email)) return {email,name:'Administrador',role:'admin',scopes:[]};
+  if (isConfiguredAdmin(email)) return {email,name:'Administrador',...data.bootstrapAccount,role:'admin',scopes:[]};
   if (credentials[email]?.temporary && !allowTemporary) return null;
   return data.profiles.find(p=>p.email===email && isProfileActive(p)) || null;
 }
 function db() {
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEYS) throw new Error('Configure o Supabase para executar o site.');
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEYS) throw new Error('Configure o Supabase para executar o site');
   return createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEYS,{auth:{persistSession:false,autoRefreshToken:false}});
 }
 const demoFile = '.data/planejamento.json';
@@ -104,7 +104,7 @@ export async function mutate(fn:Mutation,allowTemporary=false) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const {data,version,credentials} = await load();
       const profile = await identify(data,credentials,allowTemporary);
-      if (!profile) throw new UserError('Acesse sua conta para continuar.');
+      if (!profile) throw new UserError('Acesse sua conta para continuar');
       fn(data,profile,credentials);
       if (demo) {
         await mkdir('.data',{recursive:true});
@@ -117,7 +117,7 @@ export async function mutate(fn:Mutation,allowTemporary=false) {
       if (error) throw error;
       if (rows.length) return;
     }
-    throw new UserError('Houve uma atualização simultânea. Tente novamente.');
+    throw new UserError('Houve uma atualização simultânea — tente novamente');
   }
   if (!demo) return execute();
   const result = pending.then(execute);

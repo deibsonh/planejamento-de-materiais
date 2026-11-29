@@ -51,8 +51,9 @@ function signature(payload:string,version:string) {
 }
 
 export function sessionVersion(email:string, credentials:Credentials) {
+  if (Object.hasOwn(credentials,email)) return credentials[email].version;
   if (email === adminEmail()) return hasPassword(process.env.ADMIN_PASSWORD) ? process.env.ADMIN_PASSWORD : undefined;
-  return Object.hasOwn(credentials,email) ? credentials[email].version : undefined;
+  return undefined;
 }
 
 export async function readSession(credentials:Credentials) {

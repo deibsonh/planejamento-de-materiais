@@ -242,6 +242,7 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .planning-day span{text-align:center;padding-inline:2px}
 .form-content .planning-day input{min-width:0;padding:4px 5px;min-height:30px;text-align:center;font-variant-numeric:tabular-nums}
 .planning-day input:disabled{background:var(--surface-subtle);cursor:not-allowed}
+.form-content .planning-weekend{background:var(--info-surface)}
 .form-content .planning-holiday{background:var(--danger-surface);color:var(--danger-text);text-align:center}
 .planning-holiday input:disabled{opacity:.65}
 .form-content input.delivery-author:disabled{background:var(--surface-subtle);color:var(--muted);cursor:not-allowed}
@@ -320,3 +321,7 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
   .breadcrumb .icon-button{flex-shrink:0}
   .environment{padding-inline:6px}
 }
+
+.report-selected td{background:color-mix(in srgb,var(--gray) 18%,var(--paper))}
+.report-selected .text-button{color:var(--ink)}
+.account>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
