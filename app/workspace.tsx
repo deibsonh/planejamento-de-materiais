@@ -1,15 +1,28 @@
 'use client';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowDownToLine, ArrowLeftRight, ArrowRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleDot, CirclePause, CirclePlay, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Pencil, Plus, Search, Settings2, Shapes, SlidersHorizontal, SprayCan, Trash2, TreePine, Truck, Users, X, type LucideIcon } from 'lucide-react';
-import { dateLabel, getCalendar, fmt, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, isProfileActive, listHolidays, monthLabel, received, round, currentMonth, workdays, type Data, type Entry, type MaterialType, type Profile } from '@/lib/model';
+import { ArrowRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
+import { allowed, dateLabel, deliveryDate, fmt, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, isProfileActive, listHolidays, monthLabel, planningBalance, planningStatus, received, currentMonth, currentPlanningDay, type Data, type MaterialType, type Profile } from '@/lib/model';
+import { REPORTS, type ReportType } from '@/lib/reports';
+import { MAX_MATERIALS_PER_PAGE } from '@/lib/model';
 import { demoMonth } from '@/lib/seed';
 import { OperationForm, roleLabel, type Operation } from './workspace-forms';
 
-type Tab = 'Visão geral'|'Programação'|'Envios'|'Recebimentos'|'PDF mensal'|'Cadastros'|'Perfis de acesso'|'Histórico';
+const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
+type ToastMessage = {type:keyof typeof toastIcons;title:string;description:string};
+function Toast({message,onDismiss}:{message:ToastMessage;onDismiss:()=>void}) {
+  const Icon = toastIcons[message.type];
+  return <div className={`toast toast-${message.type}`} role={message.type==='error'?'alert':'status'}>
+    <span className="toast-symbol"><Icon size={20} aria-hidden="true"/></span>
+    <div className="toast-content"><strong>{message.title}</strong><p>{message.description}</p></div>
+    <button type="button" className="icon-button" aria-label="Dispensar notificação" onClick={onDismiss}><X size={17} aria-hidden="true"/></button>
+  </div>;
+}
+
+type Tab = 'Visão geral'|'Programação'|'Entregas'|'Recebidos'|'Relatórios'|'Cadastros'|'Perfis de acesso'|'Histórico';
 type State = {demo:boolean; profile:Profile|null; data:Data|null; mustChangePassword:boolean; canManageProfiles:boolean};
 const planningMenu = [
-  {label:'Visão geral',icon:LayoutDashboard},{label:'Programação',icon:CalendarDays},{label:'Envios',icon:Truck},
-  {label:'Recebimentos',icon:PackageCheck},{label:'PDF mensal',icon:FileText}
+  {label:'Visão geral',icon:LayoutDashboard},{label:'Programação',icon:CalendarDays},{label:'Entregas',icon:Truck},
+  {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
 const administrationMenu = [
   {label:'Cadastros',icon:Settings2},{label:'Perfis de acesso',icon:Users},{label:'Histórico',icon:History}
@@ -18,29 +31,48 @@ function canViewTab(tab:Tab,{profile,canManageProfiles}:State) {
   if (!profile) return false;
   if (tab==='Perfis de acesso') return canManageProfiles;
   if (tab==='Cadastros' || tab==='Histórico') return hasAdministrationAccess(profile);
-  if (tab==='PDF mensal') return hasPdfAccess(profile);
+  if (tab==='Relatórios') return hasPdfAccess(profile);
   return true;
 }
 const panelDescriptions: Record<Tab,string> = {
   'Visão geral':'Acompanhe a programação e o andamento das entregas de materiais.',
   'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha.',
-  'Envios':'Acompanhe os materiais despachados por fornecedores e transportadoras.',
-  'Recebimentos':'Consulte as entradas de materiais e as baixas realizadas na programação.',
-  'PDF mensal':'Prepare a programação mensal para divulgação aos setores.',
+  'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras.',
+  'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação.',
+  'Relatórios':'Consulte e exporte os dados do mês selecionado.',
   'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados.',
   'Perfis de acesso':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados.',
   'Histórico':'Consulte quem fez cada alteração no planejamento.'
 };
 const blank = '—';
+const reportFormats = [
+  {format:'pdf',label:'PDF'},
+  {format:'png',label:'PNG'},
+  {format:'csv',label:'CSV'}
+] as const;
+const reportTypes = ['mensal','materiais','acompanhamento'] as const;
+const receiptStatuses = {
+  'Aguardando':'planning-partial',
+  'Aprovado':'planning-delivered',
+  'Reprovado':'shipment-rejected',
+  'Sem entrega vinculada':'gray'
+} as const;
+function quantityCell(quantity:number,unit?:string) {
+  return <td><strong>{fmt(quantity)}</strong> <span className="muted">{unit}</span></td>;
+}
 const timeLabel = (iso:string) => new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+const historyDayFormatter = new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short'});
+const normalizeSearch = (value:string) => value.trim().normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR');
+const emptyHistoryFilters = {date:'',author:'',category:''};
 const nonce = (month:string, diff:number) => {
   const [y,m] = month.split('-').map(Number);
   return new Date(Date.UTC(y,m-1+diff,1)).toISOString().slice(0,7);
 };
 const inProgressFilter = 'andamento';
 const planningStatuses = {
-  Pendente:{tone:'blue', option:'Situação pendente'},
+  Pendente:{tone:'planning-pending', option:'Situação pendente'},
   Parcial:{tone:'planning-partial', option:'Situação parcial'},
+  Atrasado:{tone:'planning-overdue', option:'Situação atrasado'},
   Entregue:{tone:'planning-delivered', option:'Situação entregue'},
   Cancelado:{tone:'planning-canceled', option:'Situação cancelado'}
 } as const;
@@ -53,11 +85,11 @@ function MaterialIcon({type}:{type?:MaterialType}) {
   const Icon = type ? materialIcons[type] ?? Package : Package;
   return <span className="material-icon" title={type}><Icon size={15} aria-hidden="true"/></span>;
 }
-function status(e:Entry, actual:number): keyof typeof planningStatuses {
-  if (e.canceled) return 'Cancelado';
-  if (e.closed || actual >= e.quantity) return 'Entregue';
-  if (actual > 0) return 'Parcial';
-  return 'Pendente';
+function DateCell({date}:{date:string}) {
+  return <td className="date-cell"><time dateTime={date}>{dateLabel(date)}<small>{weekdayFormatter.format(new Date(date))}</small></time></td>;
+}
+function MaterialCell({code,material}:{code:string;material?:Data['materials'][number]}) {
+  return <td><div className="material-cell"><MaterialIcon type={material?.type}/><div><strong>{material?.name || code}</strong><small>{code}</small></div></div></td>;
 }
 function Badge({label,tone}:{label:string;tone:string}) {
   return <span className={'badge '+tone}><i/>{label}</span>;
@@ -67,11 +99,10 @@ function Table({columns,children,empty,emptyLabel='Nenhum registro para os filtr
     {empty ? <tr><td colSpan={columns.length} className="empty">{emptyLabel}</td></tr> : children}
   </tbody></table></div>;
 }
-function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst=false}:{
+function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst=false,pageSize=10,onPageSizeChange}:{
   label:string;columns:string[];items:T[];emptyLabel?:string;renderRow:(item:T,index:number)=>ReactNode;
-  newestFirst?:boolean;
+  newestFirst?:boolean;pageSize?:number;onPageSizeChange?:(size:number)=>void;
 }) {
-  const pageSize = 10;
   const pageCount = Math.max(1,Math.ceil(items.length/pageSize));
   const [selectedPage,setPage] = useState(1);
   const page = Math.min(selectedPage,pageCount);
@@ -83,19 +114,68 @@ function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst
     <Table columns={columns} empty={!items.length} emptyLabel={emptyLabel}>
       {pageItems.map((item,index)=>renderRow(item,offset+index))}
     </Table>
-    {pageCount>1&&<nav className="catalog-pagination" aria-label={`Paginação de ${label}`}>
+    <nav className={onPageSizeChange?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
       <button type="button" className="button" disabled={page===1} onClick={()=>setPage(page-1)}>Anterior</button>
       <span aria-live="polite">Página {page} de {pageCount}</span>
       <button type="button" className="button" disabled={page===pageCount} onClick={()=>setPage(page+1)}>Próxima</button>
-    </nav>}
+      {onPageSizeChange&&<label>Itens por página <select value={pageSize} onChange={event=>{
+        setPage(1);
+        onPageSizeChange(Number(event.target.value));
+      }}>{[10,20,50,100].map(size=><option key={size}>{size}</option>)}</select></label>}
+    </nav>
   </>;
 }
-function CatalogActions({operation,label,onOpen,children}:{operation:Operation;label:string;onOpen:(value:Operation)=>void;children?:ReactNode}) {
-  return <div className="catalog-actions">
-    <button type="button" className="icon-button" title="Editar" aria-label={'Editar '+label} onClick={()=>onOpen(operation)}><Pencil size={15} aria-hidden="true"/></button>
+function RowActions({label,children}:{label:string;children:ReactNode}) {
+  const popover = useRef<HTMLDivElement>(null);
+  const [open,setOpen] = useState(false);
+  useEffect(()=>{
+    if (!open) return;
+    const dismiss = (event:Event) => {
+      const menu = popover.current;
+      if (menu?.matches(':popover-open') && !(event.target instanceof Node && menu.contains(event.target))) menu.hidePopover();
+    };
+    window.addEventListener('scroll',dismiss,true);
+    window.addEventListener('resize',dismiss);
+    return ()=>{
+      window.removeEventListener('scroll',dismiss,true);
+      window.removeEventListener('resize',dismiss);
+    };
+  },[open]);
+  return <td className="row-actions">
+    <button type="button" className="icon-button" aria-label={label} aria-expanded={open} onClick={event=>{
+      const menu = popover.current;
+      if (!menu || menu.matches(':popover-open')) {menu?.hidePopover();return;}
+      const anchor = event.currentTarget.getBoundingClientRect();
+      menu.showPopover();
+      const {width,height} = menu.getBoundingClientRect();
+      menu.style.left = Math.max(8,anchor.right-width)+'px';
+      menu.style.top = Math.max(8,Math.min(anchor.bottom,window.innerHeight-height-8))+'px';
+      menu.querySelector<HTMLElement>('button:not(:disabled),a')?.focus({preventScroll:true});
+    }}><Ellipsis size={18} aria-hidden="true"/></button>
+    <div ref={popover} className="pop row-pop" popover="auto" onToggle={event=>setOpen(event.newState==='open')}
+      onClickCapture={event=>{
+        if (event.target instanceof Element && event.target.closest('button:not(:disabled),a')) event.currentTarget.hidePopover();
+      }}>{children}</div>
+  </td>;
+}
+function ReportExportLinks({type,month,group}:{type:ReportType;month:string;group?:string}) {
+  return reportFormats.map(({format,label})=>{
+    const query = new URLSearchParams({type,month,format});
+    if (group) query.set('group',group);
+    return <a key={format} className="button" href={`/api/reports?${query}`} download
+      aria-label={`Baixar ${label} · ${REPORTS[type].title}`}>{label}</a>;
+  });
+}
+const catalogSubjects = {material:'material',pdfMaterialGroup:'grupo',supplier:'fornecedor',conversion:'conversão',holiday:'feriado'} as const;
+function CatalogActions({operation,label,onOpen,children}:{operation:Operation & {kind:keyof typeof catalogSubjects};label:string;onOpen:(value:Operation)=>void;children?:ReactNode}) {
+  return <RowActions label={'Ações de '+label}>
+    <button type="button" onClick={()=>onOpen(operation)}>Editar {catalogSubjects[operation.kind]}</button>
     {children}
-    <button type="button" className="icon-button danger" title="Excluir" aria-label={'Excluir '+label} onClick={()=>onOpen({...operation,remove:true})}><Trash2 size={15} aria-hidden="true"/></button>
-  </div>;
+    <button type="button" className="danger" onClick={()=>onOpen({...operation,remove:true})}>Excluir {catalogSubjects[operation.kind]}</button>
+  </RowActions>;
+}
+function FilterField({icon:Icon,children}:{icon:LucideIcon;children:ReactNode}) {
+  return <span className="filter-field"><Icon size={15} aria-hidden="true"/>{children}</span>;
 }
 function HeroArt() {
   return <svg className="hero-art" width="305" height="160" viewBox="0 0 305 160" fill="none" aria-hidden="true">
@@ -124,15 +204,17 @@ export default function Workspace() {
   const [state,setState] = useState<State|null>(null);
   const [failure,setFailure] = useState('');
   const [month,setMonth] = useState(demoMonth);
+  const [reportGroupId,setReportGroupId] = useState('');
+  const [selectedReportType,setSelectedReportType] = useState<ReportType>('mensal');
+  const [today,setToday] = useState(currentPlanningDay);
   const [tab,setTab] = useState<Tab>('Visão geral');
-  const [query,setQuery] = useState('');
   const [filter,setFilter] = useState('');
+  const [supplierFilter,setSupplierFilter] = useState('');
+  const [planningPageSize,setPlanningPageSize] = useState(10);
   const [statusFilter,setStatusFilter] = useState(inProgressFilter);
-  const [showFilters,setShowFilters] = useState(false);
+  const [historyFilters,setHistoryFilters] = useState(emptyHistoryFilters);
   const [operation,setOperation] = useState<Operation|null>(null);
-  const [toast,setToast] = useState('');
-  const [menuId,setMenuId] = useState('');
-  const [menuPosition,setMenuPosition] = useState({top:0,right:0});
+  const [toast,setToast] = useState<ToastMessage|null>(null);
   const [account,setAccount] = useState(false);
   const [mobile,setMobile] = useState(false);
   const [loginResult,setLoginResult] = useState('');
@@ -147,41 +229,56 @@ export default function Workspace() {
   }
   useEffect(()=>{reload().then(result=>setMonth(result.demo ? demoMonth : currentMonth())).catch(e=>setFailure(e.message));},[]);
   useEffect(()=>{
-    if (!menuId) return;
-    const dismiss = () => setMenuId('');
-    const onKey = (event:KeyboardEvent) => {if(event.key==='Escape')dismiss();};
-    window.addEventListener('scroll',dismiss,true);
-    window.addEventListener('resize',dismiss);
-    window.addEventListener('keydown',onKey);
+    const refreshDay = () => setToday(currentPlanningDay());
+    const timer = window.setInterval(refreshDay,60_000);
+    window.addEventListener('focus',refreshDay);
     return ()=>{
-      window.removeEventListener('scroll',dismiss,true);
-      window.removeEventListener('resize',dismiss);
-      window.removeEventListener('keydown',onKey);
+      window.clearInterval(timer);
+      window.removeEventListener('focus',refreshDay);
     };
-  },[menuId]);
-  useEffect(()=>{if(toast){const timer=setTimeout(()=>setToast(''),4200); return ()=>clearTimeout(timer);}},[toast]);
+  },[]);
+  useEffect(()=>{if(toast){const timer=setTimeout(()=>setToast(null),toast.type==='error'||toast.type==='warning'?7000:5500); return ()=>clearTimeout(timer);}},[toast]);
   async function send(input:Record<string,unknown>) {
     const response = await fetch('/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     const refreshed = await reload();
+    if (input.action==='deletePdfMaterialGroup' && input.id===reportGroupId) setReportGroupId('');
     if (!canViewTab(tab,refreshed)) go('Visão geral');
     if (input.action==='setProfileActive') {
-      setToast(input.active ? 'Acesso reativado.' : 'Acesso desativado.');
-      return;
+      setToast(input.active
+        ? {type:'success',title:'Acesso reativado',description:'O perfil pode voltar a entrar no portal.'}
+        : {type:'warning',title:'Acesso desativado',description:'O perfil perdeu o acesso ao portal.'});
+    } else if (input.action==='clearHistory') {
+      setToast({type:'success',title:'Histórico atualizado',description:'Os registros selecionados foram excluídos.'});
+    } else if (['deleteMaterial','deletePdfMaterialGroup','deleteSupplier','deleteConversion','deleteHoliday','deleteEntry','deleteShipment','deleteReceipt','deleteShipmentLogged','deleteReceiptLogged'].includes(String(input.action))) {
+      setToast({type:'success',title:'Registro excluído',description:'O registro foi removido da listagem.'});
+    } else if (input.action==='entryMonth') {
+      setToast({type:'success',title:'Programação salva',description:'As quantidades informadas foram registradas no calendário.'});
+    } else if (input.action==='shipment' && !input.id) {
+      setToast({type:'success',title:'Entrega registrada',description:'A entrega está aguardando aprovação na aba Recebidos.'});
+    } else if (input.action==='receipt' && input.approveShipment) {
+      setToast({type:'success',title:'Recebimento aprovado',description:'A baixa foi registrada na programação.'});
+    } else if (input.action==='rejectShipment') {
+      setToast({type:'warning',title:'Entrega reprovada',description:'A situação da entrega foi atualizada.'});
+    } else if (input.action==='undoShipmentRejection') {
+      setToast({type:'success',title:'Reprovação desfeita',description:'A entrega voltou a aguardar aprovação.'});
+    } else if (input.action==='cancel') {
+      setToast({type:'warning',title:'Programação cancelada',description:'A entrega foi retirada da programação ativa.'});
+    } else {
+      setToast({type:'default',title:'Alteração salva',description:'Os dados do planejamento foram atualizados.'});
     }
-    const deleted = ['deleteMaterial','deleteSupplier','deleteConversion','deleteHoliday'].some(action=>action===input.action);
-    setToast(deleted?'Registro excluído com sucesso.':input.action==='entryMonth'?'Programação salva com sucesso.':'Alteração salva com sucesso.');
   }
 
-  function go(next:Tab) {setTab(next);setQuery('');setFilter('');setStatusFilter(inProgressFilter);setShowFilters(false);setMobile(false);setMenuId('');}
+  function go(next:Tab) {setTab(next);setFilter('');setSupplierFilter('');setStatusFilter(next==='Programação'?inProgressFilter:'');setMobile(false);}
   async function access(email:string,password?:string) {
     const response = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    await reload();
+    const next = await reload();
     go('Visão geral');
     setAccount(false);
+    if (next.demo && next.profile) setToast({type:'info',title:'Perfil de demonstração',description:`Você está visualizando o portal como ${next.profile.name}.`});
   }
   async function submitAccess(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -216,12 +313,12 @@ export default function Workspace() {
       await reload();
       go('Visão geral');
     } catch {
-      setToast('Não foi possível sair. Tente novamente.');
+      setToast({type:'error',title:'Falha ao sair',description:'Tente encerrar a sessão novamente.'});
     }
   }
   const data = state?.data;
   const profile = state?.profile;
-  const notification = toast && <div className="toast" role="status">{toast}<button className="icon-button" aria-label="Dispensar" onClick={()=>setToast('')}><X size={16}/></button></div>;
+  const notification = toast && <Toast message={toast} onDismiss={()=>setToast(null)}/>;
   if (!profile || !data) {
     const changingPassword = state?.mustChangePassword;
     return <main className="login">
@@ -274,79 +371,114 @@ export default function Workspace() {
     </main>;
   }
   const operational = hasOperationalAccess(profile);
+  const canDeletePermanently = state.canManageProfiles;
   const visiblePlanningMenu = planningMenu.filter(({label})=>canViewTab(label,state));
   const visibleAdministrationMenu = administrationMenu.filter(({label})=>canViewTab(label,state));
   const materials = new Map(data.materials.map(m=>[m.id,m]));
+  const reportGroups = data.pdfMaterialGroups ?? [];
+  const reportGroup = reportGroups.find(group=>group.id===reportGroupId);
+  const reportGroupEmpty = reportGroup && !reportGroup.materialIds.some(id=>materials.has(id));
   const selectedMonth = data.entries.filter(e=>e.date.startsWith(month+'-'));
   const entries = selectedMonth.filter(e=>!e.canceled);
-  const shipments = data.shipments.filter(e=>(e.arrival||e.date).startsWith(month+'-'));
+  const shipments = data.shipments.filter(e=>deliveryDate(e).startsWith(month+'-'));
   const receipts = data.receipts.filter(e=>e.date.startsWith(month+'-'));
   const open = entries.filter(e=>!e.closed && received(data,e.id)<e.quantity);
   const counts = [
     {label:'Entregas programadas',value:entries.length,caption:'Linhas ativas no mês',icon:CalendarDays,tone:'mint'},
-    {label:'Envios registrados',value:shipments.filter(s=>!s.duplicateOf).length,caption:'Cargas informadas por parceiros',icon:Truck,tone:'sky'},
-    {label:'Recebimentos',value:receipts.length,caption:'Entradas registradas no mês',icon:PackageCheck,tone:'violet'},
+    {label:'Entregas registradas',value:shipments.length,caption:'Cargas informadas por parceiros',icon:Truck,tone:'sky'},
+    {label:'Recebidos',value:receipts.length,caption:'Entradas registradas no mês',icon:PackageCheck,tone:'violet'},
     {label:'Entregas pendentes',value:open.length,caption:'Linhas com saldo em aberto',icon:Clock3,tone:'peach'}
   ];
-  const matching = (e: {material:string;supplier:string}) => (!filter || filter===e.material) &&
-    (!query || [materials.get(e.material)?.name || '',e.material,e.supplier].join(' ').toLocaleLowerCase('pt-BR').includes(query.trim().toLocaleLowerCase('pt-BR')));
   const planning = tab==='Programação';
-  const ordered = (planning ? selectedMonth : entries).filter(matching)
+  const overview = tab==='Visão geral';
+  const scheduledView = planning || overview;
+  const matchingScope = (record:{supplier:string;material:string}) =>
+    (!filter || record.material===filter) && (!supplierFilter || record.supplier===supplierFilter);
+  const scheduledEntries = overview ? data.entries.filter(entry=>entry.date===today && allowed(profile,entry)) : selectedMonth;
+  const ordered = scheduledView ? scheduledEntries.filter(matchingScope)
     .map(entry=>({entry,actual:received(data,entry.id)}))
-    .map(row=>({...row,label:status(row.entry,row.actual)}))
-    .filter(({label})=>!planning || !statusFilter ||
-      (statusFilter===inProgressFilter ? label==='Pendente' || label==='Parcial' : label===statusFilter))
-    .sort((a,b)=>a.entry.date.localeCompare(b.entry.date));
-  const visibleEntries = tab==='Visão geral' ? ordered.slice(0,6) : ordered;
-  const calendar = getCalendar(data,month);
+    .map(row=>({...row,label:planningStatus(row.entry,row.actual,today)}))
+    .filter(({label})=>overview || !statusFilter ||
+      (statusFilter===inProgressFilter ? label==='Pendente' || label==='Parcial' || label==='Atrasado' : label===statusFilter))
+    .sort((a,b)=>a.entry.date.localeCompare(b.entry.date)) : [];
   const holidays = tab==='Cadastros' && canViewTab(tab,state) ? listHolidays(data) : [];
-  const work = workdays(month,calendar);
-  const monthVersions = data.publications.filter(p=>p.month===month).slice().reverse();
   const profileInitials = operational ? 'RO' : profile.name.slice(0,2).toUpperCase();
-  const primaryTitle = operational ? 'Nova programação':'Registrar envio';
+  const primaryTitle = operational ? 'Nova programação':'Registrar entrega';
   const primary = ()=>setOperation({kind:operational?'entryMonth':'shipment'});
+  const linkedShipments = new Set(tab==='Entregas' || tab==='Recebidos' ? data.receipts.map(receipt=>receipt.shipment) : []);
+  const shipmentSituation = (shipment:{id:string;rejected?:boolean}):keyof typeof receiptStatuses =>
+    shipment.rejected ? 'Reprovado' : linkedShipments.has(shipment.id) ? 'Aprovado' : 'Aguardando';
+  const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
+    shipment, situation:shipmentSituation(shipment)
+  })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
+  const shipmentOrder = new Map(tab==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
+    index, registeredAt:shipment.registeredAt ?? ''
+  }]) : []);
+  const receiptRows = tab==='Recebidos' ? [
+    ...shipments.filter(shipment=>!linkedShipments.has(shipment.id)).map(shipment=>({
+      shipment, date:deliveryDate(shipment), situation:shipmentSituation(shipment), order:shipmentOrder.get(shipment.id)!
+    })),
+    ...receipts.slice().reverse().map(receipt=>({
+      receipt, date:receipt.date, situation:receipt.shipment ? 'Aprovado' as const : 'Sem entrega vinculada' as const,
+      order:shipmentOrder.get(receipt.shipment) ?? {index:-1,registeredAt:receipt.registeredAt ?? ''}
+    }))
+  ].filter(row=>matchingScope('receipt' in row ? row.receipt : row.shipment) && (!statusFilter || row.situation===statusFilter))
+    .sort((a,b)=>b.order.registeredAt.localeCompare(a.order.registeredAt) || b.order.index-a.order.index) : [];
+  const paginationKey = JSON.stringify([month,filter,supplierFilter,statusFilter]);
   function toolbar() {
     const materialSelect = <select aria-label="Filtrar material" value={filter} onChange={e=>setFilter(e.target.value)}>
       <option value="">Todos os materiais</option>{Array.from(materials.values(),m=><option key={m.id} value={m.id}>{m.name}</option>)}
     </select>;
-    if (planning) return <div className="tools">
-      {materialSelect}
-      <select aria-label="Filtrar situação" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
+    return <div className="tools movement-filters">
+      <FilterField icon={Package}>{materialSelect}</FilterField>
+      <FilterField icon={Truck}><select aria-label="Filtrar fornecedor" value={supplierFilter} onChange={e=>setSupplierFilter(e.target.value)}>
+        <option value="">Todos os fornecedores</option>
+        {data?.suppliers.map(supplier=><option key={supplier}>{supplier}</option>)}
+      </select></FilterField>
+      {!overview&&<FilterField icon={ListFilter}><select aria-label="Filtrar situação" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
         <option value="">Todas situações</option>
-        <option value={inProgressFilter}>Situação andamento</option>
-        {Object.entries(planningStatuses).map(([label,{option}])=><option key={label} value={label}>{option}</option>)}
-      </select>
-    </div>;
-    return <div className="tools">
-      <div className="search"><Search size={16}/><input aria-label="Buscar material ou fornecedor" placeholder="Buscar material ou fornecedor…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-      <button className={'button '+(showFilters||filter?'selected':'')} onClick={()=>setShowFilters(!showFilters)}><SlidersHorizontal size={15}/> Filtros</button>
-      {showFilters && materialSelect}
+        {planning ? <>
+          <option value={inProgressFilter}>Situação andamento</option>
+          {Object.entries(planningStatuses).map(([label,{option}])=><option key={label} value={label}>{option}</option>)}
+        </> : Object.keys(receiptStatuses).filter(option=>tab!=='Entregas' || option!=='Sem entrega vinculada')
+          .map(option=><option key={option}>{option}</option>)}
+      </select></FilterField>}
     </div>;
   }
   function planningTable() {
-    return <Table columns={[planning?'Entrega':'Data prevista','Material','Fornecedor','Programado','Recebido',planning?'Pendente':'Saldo','Situação',...(operational?[planning?'Ações':'']:[])]} empty={!visibleEntries.length}>
-      {visibleEntries.map(({entry:e,actual,label})=>{
+    const columns = ['Entrega','Material','Fornecedor','Programado','Recebido','Pendente','Situação',...(operational?['Ações']:[])];
+    const renderRow = ({entry:e,actual,label}:typeof ordered[number])=>{
         const material=materials.get(e.material);
-        const balance = e.canceled || e.closed ? 0 : Math.max(0,round(e.quantity-actual));
-        const quantityCell = (quantity:number) => <td><strong>{fmt(quantity)}</strong> <span className="muted">{material?.unit}</span></td>;
-        return <tr key={e.id}><td className="date-cell"><time dateTime={e.date}>{dateLabel(e.date)}{planning&&<small>{weekdayFormatter.format(new Date(e.date))}</small>}</time></td><td><div className="material-cell"><MaterialIcon type={material?.type}/><div><strong>{material?.name || e.material}</strong><small>{e.material}</small></div></div></td>
-          <td>{e.supplier}</td>{quantityCell(e.quantity)}
-          {planning || actual ? quantityCell(actual) : <td><span className="muted">{blank}</span></td>}
-          {planning ? quantityCell(balance) : <td>{e.canceled || e.closed ? blank : fmt(balance)}</td>}
+        const balance = planningBalance(e,actual);
+        return <tr key={e.id}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>
+          <td>{e.supplier}</td>{quantityCell(e.quantity,material?.unit)}
+          {quantityCell(actual,material?.unit)}
+          {quantityCell(balance,material?.unit)}
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          {operational && <td className="row-actions"><button className="icon-button" aria-label="Ações da programação" onClick={event=>{
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenuPosition({top:Math.min(rect.bottom,window.innerHeight-119),right:window.innerWidth-rect.right});
-            setMenuId(menuId===e.id?'':e.id);
-          }}><Ellipsis size={18}/></button>
-            {menuId===e.id && <div className="pop row-pop" style={menuPosition}>
-              <button onClick={()=>{setOperation({kind:'entry',id:e.id});setMenuId('');}} disabled={e.canceled||e.closed}>Editar programação</button>
-              <button onClick={()=>{setOperation({kind:'receipt',id:e.id});setMenuId('');}} disabled={e.canceled||e.closed||actual>=e.quantity}>Registrar recebimento</button>
-              <button className="danger" onClick={()=>{setOperation({kind:'cancel',id:e.id});setMenuId('');}} disabled={e.canceled||e.closed||actual>=e.quantity}>Cancelar programação</button>
-            </div>}</td>}
+          {operational && <RowActions label="Ações da programação">
+            <button type="button" onClick={()=>setOperation({kind:'entry',id:e.id})} disabled={e.canceled||e.closed}>Editar programação</button>
+            <button type="button" onClick={()=>setOperation({kind:'receipt',id:e.id})} disabled={e.canceled||e.closed||actual>=e.quantity}>Registrar recebido</button>
+            <button type="button" className="danger" onClick={()=>setOperation({kind:'cancel',id:e.id})} disabled={e.canceled||e.closed||actual>=e.quantity}>Cancelar programação</button>
+            {canDeletePermanently&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir definitivamente</button>}
+          </RowActions>}
         </tr>;
-      })}
-    </Table>;
+    };
+    if (planning) return <PaginatedTable key={paginationKey}
+      label="programação do mês" columns={columns} items={ordered} newestFirst renderRow={renderRow}
+      pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}/>;
+    return <Table columns={columns} empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados.">{ordered.map(renderRow)}</Table>;
+  }
+  const history = tab==='Histórico' ? data.history : [];
+  const authorQuery = normalizeSearch(historyFilters.author);
+  const categoryQuery = normalizeSearch(historyFilters.category);
+  const dateQuery = historyFilters.date.trim();
+  const filteredHistory = history.filter(record=>{
+    if (authorQuery && !normalizeSearch(record.author).includes(authorQuery)) return false;
+    if (categoryQuery && !normalizeSearch(record.category).includes(categoryQuery)) return false;
+    return !dateQuery || historyDayFormatter.format(new Date(record.date)).includes(dateQuery);
+  });
+  function setHistoryFilter(key:keyof typeof historyFilters,value:string) {
+    setHistoryFilters(filters=>({...filters,[key]:value}));
   }
   return <div className="shell">
     {mobile && <button className="mobile-overlay" aria-label="Fechar navegação" onClick={()=>setMobile(false)}/>}
@@ -359,8 +491,8 @@ export default function Workspace() {
         <div className="account-wrap">
           <button className="account" onClick={()=>setAccount(!account)}><span className="avatar">{profileInitials}</span><span><strong>{profile.name}</strong><small>{roleLabel[profile.role]}</small></span><ChevronsUpDown size={14}/></button>
           {account && <div className="pop account-pop">
-            {state.demo ? <><span>Visualizar como</span><button onClick={()=>void access('').catch(e=>setToast(e.message))}>{roleLabel.admin}</button>
-              {data.profiles.filter(isProfileActive).map(p=><button key={p.email} onClick={()=>void access(p.email).catch(e=>setToast(e.message))}>{p.name} · {roleLabel[p.role]}</button>)}</>
+            {state.demo ? <><span>Visualizar como</span><button onClick={()=>void access('').catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>{roleLabel.admin}</button>
+              {data.profiles.filter(isProfileActive).map(p=><button key={p.email} onClick={()=>void access(p.email).catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>{p.name} · {roleLabel[p.role]}</button>)}</>
               : <button onClick={()=>void signOut()}><LogOut size={15}/> Sair</button>}
           </div>}
         </div>
@@ -375,8 +507,8 @@ export default function Workspace() {
           <div className="heading-actions">
             {visiblePlanningMenu.some(item=>item.label===tab) && <div className="month-control"><button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button><label><CalendarDays size={16}/><span>{monthLabel(month)}</span><ChevronDown size={12}/><input type="month" aria-label="Selecionar mês" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label><button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button></div>}
             {(tab==='Visão geral'||tab==='Programação'&&operational) && <button className="button primary" onClick={primary}><Plus size={17}/>{primaryTitle}</button>}
-            {tab==='Envios' && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar envio</button>}
-            {tab==='Recebimentos' && operational && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebimento</button>}
+            {tab==='Entregas' && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
+            {tab==='Recebidos' && operational && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
             {tab==='Perfis de acesso' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>
         </div>
@@ -384,37 +516,140 @@ export default function Workspace() {
           <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO MENSAL</span><h2>{monthLabel(month)}</h2><p>{open.length ? `${open.length} ${open.length===1?'linha com saldo pendente':'linhas com saldo pendente'} na programação.` : 'Nenhuma entrega pendente neste mês.'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
           <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon,tone})=><article key={label} className="metric"><span className={'metric-icon '+tone}><Icon size={19}/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
         </>}
-        {(tab==='Visão geral'||planning)&& <section className={planning?'panel planning-table':'panel'}>
-          <div className="panel-heading"><div><h2>{tab==='Visão geral'?'Entregas programadas':'Programação do mês'}</h2><p>Quantidade planejada, recebida e situação por linha.</p></div>{toolbar()}</div>
+        {scheduledView&& <section className="panel planning-table">
+          <div className="panel-heading">
+            <div>
+              <h2>{overview?'Entregas de hoje':'Programação do mês'}</h2>
+              <p>{overview
+                ? 'Estas são as entregas para hoje'
+                : 'Acompanhe as entregas do mês'}</p>
+            </div>
+            {toolbar()}
+          </div>
           {planningTable()}
-          <div className="panel-footer"><span>{visibleEntries.length} de {ordered.length} registros</span>{tab==='Visão geral'&& <button className="text-button" onClick={()=>go('Programação')}>Ver programação completa <ArrowRight size={15}/></button>}</div>
+          {!planning&&<div className="panel-footer"><span>{ordered.length} {ordered.length===1?'registro':'registros'}</span><button className="text-button" onClick={()=>{setMonth(today.slice(0,7));go('Programação');}}>Ver programação completa <ArrowRight size={15}/></button></div>}
         </section>}
-        {tab==='Envios'&& <section className="panel"><div className="panel-heading"><h2>Registros de envio</h2>{toolbar()}</div>
-          <Table columns={['Expedição','Previsão','Material','Fornecedor','Quantidade','NF','Registrado por','Conferência',...(operational?['']:[])]} empty={!shipments.filter(matching).length}>
-            {shipments.filter(matching).slice().reverse().map(s=>{
-              const links = data.receipts.filter(r=>r.shipment===s.id);
-              const actual = round(links.reduce((sum,r)=>sum+r.converted,0));
-              const difference = s.converted === undefined ? null : round(actual-s.converted);
-              const comparison = s.duplicateOf ? ['Vinculado','gray'] : !links.length ? ['Sem recebimento','blue'] :
-                difference === null ? ['Recebimento vinculado','blue'] : difference===0 ? ['Conferido','green'] :
-                [`${fmt(Math.abs(difference))} ${materials.get(s.material)?.unit} a ${difference>0?'mais':'menos'}`,'amber'];
-              return <tr key={s.id}><td>{dateLabel(s.date)}</td><td>{s.arrival?dateLabel(s.arrival):blank}</td><td><strong>{materials.get(s.material)?.name}</strong></td><td>{s.supplier}</td><td>{fmt(s.quantity)} {s.unit}</td><td>{s.nf||blank}</td><td>{s.author}</td><td><Badge label={comparison[0]} tone={comparison[1]}/></td>
-              {operational && <td><button className="text-button" disabled={!!s.duplicateOf} onClick={()=>setOperation({kind:'duplicate',id:s.id})}><ArrowLeftRight size={15}/> Vincular</button></td>}</tr>;})}
-          </Table></section>}
-        {tab==='Recebimentos'&& <section className="panel"><div className="panel-heading"><h2>Registros de recebimento</h2>{toolbar()}</div>
-          <Table columns={['Recebido em','Material','Fornecedor','Quantidade','Convertida','NF','Frete','']} empty={!receipts.filter(matching).length}>
-            {receipts.filter(matching).slice().reverse().map(r=><tr key={r.id}><td>{dateLabel(r.date)}</td><td><strong>{materials.get(r.material)?.name}</strong></td><td>{r.supplier}</td><td>{fmt(r.quantity)} {r.unit}</td><td>{fmt(r.converted)} {materials.get(r.material)?.unit}</td><td>{r.nf||'Sem NF'}</td><td>{r.freight||blank}</td><td><button className="text-button" onClick={()=>setOperation({kind:'receiptDetails',id:r.id})}>Detalhes <ChevronRight size={14}/></button></td></tr>)}
-          </Table></section>}
-        {tab==='PDF mensal'&&canViewTab(tab,state)&& <div className="stack">
-          <section className="panel"><div className="panel-heading"><div><h2>Programação para os setores</h2><p>O PDF inclui as quantidades programadas do mês.</p></div><div className="tools">
-            <a className="button" href={'/api/pdf?month='+month}><ArrowDownToLine size={16}/> Baixar PDF atual</a><button className="button primary" onClick={()=>setOperation({kind:'publish'})}><Plus size={16}/> Salvar versão</button>
-          </div></div><div className="panel-body calendar-info"><div><span>Dias úteis equivalentes</span><strong>{fmt(work.total,2)}</strong></div><div><span>Turnos</span><strong>{calendar.shifts}</strong></div><div><span>Feriados</span><strong>{calendar.holidays.length ? calendar.holidays.map(dateLabel).join(', ') : 'Nenhum cadastrado'}</strong></div><button className="button" onClick={()=>setOperation({kind:'calendar'})}><CalendarDays size={16}/> Editar calendário</button></div></section>
-          <section className="panel"><div className="panel-heading"><h2>Versões para divulgação</h2></div><Table columns={['Versão','Salva em','Linhas da programação','']} empty={!monthVersions.length}>{monthVersions.map((p,i)=><tr key={p.id}><td><strong>V{monthVersions.length-i}</strong></td><td>{timeLabel(p.date)}</td><td>{p.entries.length}</td><td><a className="text-button" href={`/api/pdf?month=${month}&version=${p.id}`}><ArrowDownToLine size={16}/> Baixar PDF</a></td></tr>)}</Table></section>
+        {tab==='Entregas'&& <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Entregas registradas</h2>
+              <p>Consulte as entregas informadas</p>
+            </div>
+            {toolbar()}
+          </div>
+          <PaginatedTable key={paginationKey} label="entregas" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número da nota fiscal','Número do frete','Registrado por','Situação','Ações']}
+            items={deliveryRows} newestFirst renderRow={({shipment:s,situation})=>
+              <tr key={s.id}><DateCell date={deliveryDate(s)}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>
+                {quantityCell(s.quantity,s.unit)}<td>{s.nf||blank}</td><td>{s.freight||blank}</td><td>{s.author}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
+                <RowActions label="Ações da entrega">
+                  <button type="button" onClick={()=>{
+                    const receipt = data.receipts.find(record=>record.shipment===s.id);
+                    setOperation(receipt ? {kind:'receiptDetails',id:receipt.id} : {kind:'receiptDetails',shipmentId:s.id});
+                  }}>Ver detalhes</button>
+                  {operational && situation==='Aguardando'&&<button type="button" className="danger" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>}
+                  {operational && situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
+                  {allowed(profile,s)&&<>
+                    <button type="button" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</button>
+                    <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</button>
+                  </>}
+                  {canDeletePermanently&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteShipment',id:s.id})}>Excluir definitivamente</button>}
+                </RowActions>
+              </tr>}/>
+        </section>}
+        {tab==='Recebidos'&& <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Materiais recebidos</h2>
+              <p>Confira as entregas pendentes e os recebimentos registrados.</p>
+            </div>
+            {toolbar()}
+          </div>
+          <PaginatedTable key={paginationKey} label="recebidos" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Quantidade final','Número da nota fiscal','Número do frete','Situação','Ações']}
+            items={receiptRows} newestFirst renderRow={row=>{
+              if ('shipment' in row) {
+                const s = row.shipment;
+                return <tr key={s.id}><DateCell date={row.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>{quantityCell(s.quantity,s.unit)}<td>{blank}</td><td>{s.nf||blank}</td><td>{s.freight||blank}</td>
+                  <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
+                  <RowActions label="Ações da entrega">
+                    <button type="button" onClick={()=>setOperation({kind:'receiptDetails',shipmentId:s.id})}>Ver detalhes</button>
+                    {operational && row.situation==='Aguardando' && <>
+                      <button type="button" onClick={()=>setOperation({kind:'receipt',shipmentId:s.id})}>Aprovar recebimento</button>
+                      <button type="button" className="danger" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>
+                    </>}
+                    {operational && row.situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
+                  </RowActions>
+                </tr>;
+              }
+              const r = row.receipt;
+              return <tr key={r.id}><DateCell date={r.date}/><MaterialCell code={r.material} material={materials.get(r.material)}/><td>{r.supplier}</td>{quantityCell(r.quantity,r.unit)}{quantityCell(r.converted,materials.get(r.material)?.unit)}<td>{r.nf||blank}</td><td>{r.freight||blank}</td>
+              <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
+              <RowActions label="Ações do recebimento">
+                <button type="button" onClick={()=>setOperation({kind:'receiptDetails',id:r.id})}>Ver detalhes</button>
+                {canDeletePermanently&&<>
+                  <button type="button" onClick={()=>setOperation({kind:'receipt',id:r.id})}>Editar recebido</button>
+                  <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r.id})}>Excluir recebido</button>
+                  <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteReceipt',id:r.id})}>Excluir definitivamente</button>
+                </>}
+              </RowActions></tr>;
+            }}/>
+        </section>}
+        {tab==='Relatórios'&&canViewTab(tab,state)&& <div className="report-grid">
+          <section className="panel catalog-table">
+            <div className="panel-heading">
+              <div><h2>Grupos de materiais</h2><p>Gerencie os grupos usados na exportação dos relatórios</p></div>
+              <button type="button" className="button" onClick={()=>setOperation({kind:'pdfMaterialGroup'})}>
+                <Plus size={16} aria-hidden="true"/> Novo grupo
+              </button>
+            </div>
+            <PaginatedTable label="grupos de materiais" columns={['Grupo','Materiais','Máximo por página','Ações']} items={reportGroups} emptyLabel="Nenhum grupo cadastrado."
+              renderRow={group=><tr key={group.id}>
+                <td><strong>{group.name}</strong></td><td>{group.materialIds.filter(id=>materials.has(id)).length}</td>
+                <td>{group.materialsPerPage ?? MAX_MATERIALS_PER_PAGE}</td>
+                <CatalogActions operation={{kind:'pdfMaterialGroup',id:group.id}} label={`grupo ${group.name}`} onOpen={setOperation}/>
+              </tr>}/>
+          </section>
+          <section className="panel" aria-labelledby="report-export-title">
+            <div className="panel-heading">
+              <div>
+                <h2 id="report-export-title">Gerar relatório</h2>
+                <p>Escolha o grupo de materiais e o tipo de relatório para exportar.</p>
+              </div>
+              <div className="report-export-controls">
+                <div className="tools report-group-filter">
+                  <select aria-label="Grupo de materiais" value={reportGroup?.id ?? ''} onChange={event=>setReportGroupId(event.target.value)}>
+                    <option value="">Todos os materiais</option>
+                    {reportGroups.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}
+                  </select>
+                </div>
+                <div className="report-downloads">
+                  {reportGroupEmpty ? <span>Adicione materiais ao grupo para exportar.</span> :
+                    <ReportExportLinks type={selectedReportType} month={month} group={reportGroup?.id}/>}
+                </div>
+              </div>
+            </div>
+            <div className="report-options">
+              <fieldset aria-label="Tipo de relatório">
+                {reportTypes.map(type=>{
+                  const {title,description} = REPORTS[type];
+                  return <label key={type} className="report-option">
+                    <input type="radio" name="report-type" value={type} checked={selectedReportType===type}
+                      onChange={()=>setSelectedReportType(type)} aria-describedby={`report-description-${type}`}/>
+                    <span><strong>{title}</strong><small id={`report-description-${type}`}>{description}</small></span>
+                  </label>;
+                })}
+              </fieldset>
+            </div>
+          </section>
         </div>}
         {tab==='Cadastros'&&canViewTab(tab,state)&& <div className="stack catalog">
           <section className="panel catalog-table">
             <div className="panel-heading">
-              <h2>Materiais</h2>
+              <div>
+                <h2>Materiais</h2>
+                <p>Gerencie os materiais</p>
+              </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'material'})}>
                 <Plus size={16} aria-hidden="true"/> Novo material
               </button>
@@ -422,12 +657,15 @@ export default function Workspace() {
             <PaginatedTable label="materiais" columns={['Código','Material','Tipo','Unidade','Ações']} items={data.materials}
               renderRow={m=><tr key={m.id}>
                 <td>{m.id}</td><td><strong>{m.name}</strong></td><td><span className="material-cell"><MaterialIcon type={m.type}/><span>{m.type ?? 'Sem tipo definido'}</span></span></td><td>{m.unit}</td>
-                <td><CatalogActions operation={{kind:'material',id:m.id}} label={`material ${m.name} (${m.id})`} onOpen={setOperation}/></td>
+                <CatalogActions operation={{kind:'material',id:m.id}} label={`material ${m.name} (${m.id})`} onOpen={setOperation}/>
               </tr>}/>
           </section>
           <section className="panel catalog-table">
             <div className="panel-heading">
-              <h2>Fornecedores</h2>
+              <div>
+                <h2>Fornecedores</h2>
+                <p>Gerencie os fornecedores</p>
+              </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'supplier'})}>
                 <Plus size={16} aria-hidden="true"/> Novo fornecedor
               </button>
@@ -438,13 +676,16 @@ export default function Workspace() {
                 return <tr key={name}>
                   <td>{details?.code || blank}</td><td><strong>{name}</strong></td><td>{details?.responsible || blank}</td>
                   <td>{details?.email || blank}</td><td>{details?.contact || blank}</td>
-                  <td><CatalogActions operation={{kind:'supplier',id:name}} label={`fornecedor ${name}`} onOpen={setOperation}/></td>
+                  <CatalogActions operation={{kind:'supplier',id:name}} label={`fornecedor ${name}`} onOpen={setOperation}/>
                 </tr>;
               }}/>
           </section>
           <section className="panel catalog-table">
             <div className="panel-heading">
-              <h2>Conversões</h2>
+              <div>
+                <h2>Conversões</h2>
+                <p>Gerencie as conversões</p>
+              </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'conversion'})}>
                 <Plus size={16} aria-hidden="true"/> Cadastrar conversão
               </button>
@@ -454,13 +695,16 @@ export default function Workspace() {
                 const materialName = materials.get(material)?.name || material;
                 return <tr key={JSON.stringify([supplier,material])}>
                   <td>{supplier}</td><td>{materialName}</td><td>{unit}</td><td>{operation==='divide'?'Divisão':'Multiplicação'}</td><td>{fmt(factor,8)}</td>
-                  <td><CatalogActions operation={{kind:'conversion',scope:{supplier,material}}} label={`conversão de ${supplier} para ${materialName} (${material})`} onOpen={setOperation}/></td>
+                  <CatalogActions operation={{kind:'conversion',scope:{supplier,material}}} label={`conversão de ${supplier} para ${materialName} (${material})`} onOpen={setOperation}/>
                 </tr>;
               }}/>
           </section>
           <section className="panel catalog-table holiday-table">
             <div className="panel-heading">
-              <h2>Feriados</h2>
+              <div>
+                <h2>Feriados</h2>
+                <p>Gerencie os feriados</p>
+              </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'holiday'})}>
                 <Plus size={16} aria-hidden="true"/> Novo feriado
               </button>
@@ -468,54 +712,75 @@ export default function Workspace() {
             <PaginatedTable label="feriados" columns={['Data','Nome do feriado','Recorrência','Ações']} items={holidays} emptyLabel="Nenhum feriado cadastrado."
               renderRow={holiday=>{
                 const action = holiday.active ? 'Desativar feriado' : 'Reativar feriado';
-                const ActionIcon = holiday.active ? CirclePause : CirclePlay;
                 return <tr key={holiday.date}>
                   <td><time dateTime={holiday.date}>{dateLabel(holiday.date)}</time></td>
                   <td><strong>{holiday.description}</strong></td>
                   <td>{holiday.annual?'Todos os anos':'Data única'}</td>
-                  <td><CatalogActions operation={{kind:'holiday',id:holiday.date}} label={`feriado de ${dateLabel(holiday.date)}`} onOpen={setOperation}>
-                    <button type="button" className="icon-button" title={action} aria-label={`${action}: ${holiday.description}, ${dateLabel(holiday.date)}`} onClick={()=>setOperation({kind:'setHolidayActive',id:holiday.date,active:!holiday.active})}><ActionIcon size={15} aria-hidden="true"/></button>
-                  </CatalogActions></td>
+                  <CatalogActions operation={{kind:'holiday',id:holiday.date}} label={`feriado de ${dateLabel(holiday.date)}`} onOpen={setOperation}>
+                    <button type="button" onClick={()=>setOperation({kind:'setHolidayActive',id:holiday.date,active:!holiday.active})}>{action}</button>
+                  </CatalogActions>
                 </tr>;
               }}/>
           </section>
         </div>}
         {tab==='Perfis de acesso'&&canViewTab(tab,state)&& <>
-          <section className="panel catalog-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Compartilhe o endereço do portal e entregue a senha temporária diretamente à pessoa cadastrada.</p></div></div>
+          <section className="panel catalog-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Gerencie os perfis</p></div></div>
             <PaginatedTable label="perfis de acesso" columns={['Perfil','E-mail','Tipo','Ações']} items={data.profiles} renderRow={p=>{
               const active = isProfileActive(p);
               const ownProfile = profile.email===p.email;
               const accessAction = active ? 'Desativar acesso' : 'Reativar acesso';
-              const AccessIcon = active ? CirclePause : CirclePlay;
               return <tr key={p.email}>
                 <td><div className="profile-name"><strong>{p.name}</strong>{!active&&<Badge label="Inativo" tone="gray"/>}</div></td><td>{p.email}</td><td>{roleLabel[p.role]}</td>
-                <td><div className="catalog-actions">
-                  <button type="button" className="icon-button" title="Editar" aria-label={`Editar perfil de ${p.name}`} onClick={()=>setOperation({kind:'profile',id:p.email})}><Pencil size={15} aria-hidden="true"/></button>
-                  {!state.demo&&<button type="button" className="icon-button" title="Redefinir senha" aria-label={`Redefinir senha de ${p.name}`} onClick={()=>setOperation({kind:'resetPassword',id:p.email})}><KeyRound size={15} aria-hidden="true"/></button>}
-                  <button type="button" className="icon-button" title={accessAction} aria-label={`${accessAction} de ${p.name}`} disabled={ownProfile} onClick={()=>setOperation({kind:'setProfileActive',id:p.email,active:!active})}><AccessIcon size={15} aria-hidden="true"/></button>
-                  <button type="button" className="icon-button danger" title="Revogar acesso" aria-label={`Revogar acesso de ${p.name}`} disabled={ownProfile} onClick={()=>setOperation({kind:'revoke',id:p.email})}><Trash2 size={15} aria-hidden="true"/></button>
-                </div></td>
+                <RowActions label={`Ações de ${p.name}`}>
+                  <button type="button" onClick={()=>setOperation({kind:'profile',id:p.email})}>Editar perfil</button>
+                  {!state.demo&&<button type="button" onClick={()=>setOperation({kind:'resetPassword',id:p.email})}>Redefinir senha</button>}
+                  <button type="button" disabled={ownProfile} onClick={()=>setOperation({kind:'setProfileActive',id:p.email,active:!active})}>{accessAction}</button>
+                  <button type="button" className="danger" disabled={ownProfile} onClick={()=>setOperation({kind:'revoke',id:p.email})}>Revogar acesso</button>
+                </RowActions>
               </tr>;
             }}/>
           </section>
           <section className="panel profile-levels" aria-labelledby="profile-levels-title">
             <div className="panel-heading"><div>
               <h2 id="profile-levels-title">Níveis de acesso</h2>
-              <p>Consulte os recursos disponíveis em cada nível.</p>
+              <p>Na ordem abaixo, cada nível tem as restrições do nível anterior e perde acesso a mais um recurso ou área.</p>
             </div></div>
             <ul className="panel-body" role="list">
-              <li>{roleLabel.partner} - Recursos restante</li>
-              <li>{roleLabel.operator} - Menos PDF mensal</li>
-              <li>{roleLabel.internal} - Menos administração</li>
-              <li>{roleLabel.manager} - Menos perfis de acesso</li>
-              <li>{roleLabel.admin} - Todos os recursos</li>
+              <li>Nível 4 - Todos os recursos, para administradores</li>
+              <li>Nível 3 - Menos perfis de acesso, para gerenciadores</li>
+              <li>Nível 2 - Menos administração, para auxiliares</li>
+              <li>Nível 1 - Sem acesso aos relatórios, para terceiros</li>
             </ul>
           </section>
         </>}
-        {tab==='Histórico'&&canViewTab(tab,state)&& <section className="panel">
-          <div className="panel-heading"><h2>Alterações registradas</h2></div>
-          <PaginatedTable label="histórico" columns={['Data e hora','Responsável','Alteração']} items={data.history} newestFirst
-            renderRow={(h,i)=><tr key={h.requestId ? JSON.stringify([h.email,h.requestId]) : h.date+i}><td>{timeLabel(h.date)}</td><td><strong>{h.author}</strong></td><td>{h.detail}</td></tr>}/>
+        {tab==='Histórico'&&canViewTab(tab,state)&& <section className="panel history-table">
+          <div className="panel-heading">
+            <div>
+              <h2>Alterações registradas</h2>
+              <p>Verifique o que foi alterado</p>
+            </div>
+            <div className="tools history-filters" role="group" aria-label="Filtros do histórico">
+              <FilterField icon={UserRound}><input type="search" aria-label="Responsável" placeholder="Buscar responsável" value={historyFilters.author}
+                onChange={e=>setHistoryFilter('author',e.target.value)}/></FilterField>
+              <FilterField icon={CalendarDays}><input type="search" aria-label="Data" placeholder="Buscar data" value={historyFilters.date}
+                onChange={e=>setHistoryFilter('date',e.target.value)}/></FilterField>
+              <FilterField icon={Tags}><input type="search" aria-label="Tipo" placeholder="Buscar tipo" value={historyFilters.category}
+                onChange={e=>setHistoryFilter('category',e.target.value)}/></FilterField>
+              {canDeletePermanently&&<button type="button" className="button danger" disabled={!filteredHistory.length}
+                onClick={()=>setOperation({kind:'clearHistory',historyIds:filteredHistory.map(record=>record.id)})}>
+                <Trash2 size={15} aria-hidden="true"/> Limpar histórico
+              </button>}
+            </div>
+          </div>
+          <PaginatedTable key={JSON.stringify(historyFilters)} label="histórico"
+            columns={['Data e hora','Responsável','Tipo','Alteração',...(canDeletePermanently?['Ações']:[])]}
+            items={filteredHistory} newestFirst
+            renderRow={record=><tr key={record.id}>
+              <td>{timeLabel(record.date)}</td><td><strong>{record.author}</strong></td><td>{record.category}</td><td>{record.detail}</td>
+              {canDeletePermanently&&<RowActions label={`Ações do registro de ${record.author} em ${timeLabel(record.date)}`}>
+                <button type="button" className="danger" onClick={()=>setOperation({kind:'clearHistory',historyIds:[record.id]})}>Excluir histórico</button>
+              </RowActions>}
+            </tr>}/>
         </section>}
       </main>
     </div>

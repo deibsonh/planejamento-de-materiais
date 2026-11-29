@@ -10,20 +10,52 @@ export type MaterialType = typeof MATERIAL_TYPES[number];
 export type Material = { id: string; name: string; unit: string; type?: MaterialType };
 export type SupplierDetails = { code: string; responsible: string; email: string; contact: string };
 export type Entry = Scope & { id: string; date: string; quantity: number; canceled?: boolean; closed?: boolean };
-export type Shipment = Scope & { id: string; date: string; arrival: string; quantity: number; unit: string; nf: string; author: string; converted?: number; duplicateOf?: string };
-export type Allocation = { entry: string; quantity: number; close: boolean };
-export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: string; invoicedQuantity?: number; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string };
+export type Shipment = Scope & { id: string; date: string; arrival: string; quantity: number; unit: string; nf: string; freight?: string; notes?: string; author: string; converted?: number; rejected?: boolean; registeredAt?: string };
+export function deliveryDate(shipment:Shipment) {
+  return shipment.arrival || shipment.date;
+}
+export type Allocation = { entry: string; quantity: number; close: boolean; balanceBefore?: number };
+export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: string; invoicedQuantity?: number; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string; registeredAt?: string };
 export type Conversion = Scope & { unit: string; factor: number; operation: 'divide' | 'multiply' };
 export type Holiday = {date:string; description:string; active:boolean; annual?:boolean};
 export type Calendar = { holidays: string[]; shifts: number; weekdays?: number; saturdays?: number };
-export type Publication = { id: string; month: string; date: string; entries: Entry[]; calendar: Calendar; materials: Material[] };
+export const MAX_MATERIALS_PER_PAGE = 6;
+export type MaterialGroupSelection = {materials: Material[]; groupName: string; materialsPerPage: number};
+export type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage?: number };
+export type Publication = { id: string; month: string; date: string; entries: Entry[]; calendar: Calendar; materials: Material[]; groupName?: string; materialsPerPage?: number };
+export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios','Outros'] as const;
+export type HistoryCategory = typeof HISTORY_CATEGORIES[number];
+export type HistoryRecord = {
+  id:string; category:HistoryCategory; date:string; author:string; detail:string; requestId?:string; email?:string;
+};
 export type Data = {
   materials: Material[]; suppliers: string[]; entries: Entry[]; shipments: Shipment[]; receipts: Receipt[];
   conversions: Conversion[]; profiles: Profile[]; calendars: Record<string,Calendar>; publications: Publication[];
   holidays?: Holiday[];
+  pdfMaterialGroups?: PdfMaterialGroup[];
   supplierDetails?: Record<string,SupplierDetails>;
-  history: {date: string; author: string; detail: string; requestId?: string; email?: string}[];
+  history: HistoryRecord[];
 };
+
+export function getPdfMaterials(data:Data,groupId:string):MaterialGroupSelection|undefined {
+  const group = data.pdfMaterialGroups?.find(item=>item.id===groupId);
+  if (!group) return undefined;
+  const catalog = new Map(data.materials.map(material=>[material.id,material]));
+  const materials = group.materialIds.flatMap(id=>catalog.get(id) ?? []);
+  return materials.length ? {materials,groupName:group.name,materialsPerPage:group.materialsPerPage ?? MAX_MATERIALS_PER_PAGE} : undefined;
+}
+
+export function getCurrentPublication(data:Data,month:string,groupId?:string):Publication|undefined {
+  const entries = data.entries.filter(entry=>!entry.canceled && entry.date.startsWith(month+'-'));
+  const scheduledMaterials = new Set(entries.map(entry=>entry.material));
+  const selection = groupId ? getPdfMaterials(data,groupId) : {
+    materials:data.materials.filter(material=>scheduledMaterials.has(material.id))
+  };
+  if (!selection) return undefined;
+  const materialIds = new Set(selection.materials.map(material=>material.id));
+  return {id:'preview',month,date:'',calendar:getCalendar(data,month),...selection,
+    entries:entries.filter(entry=>materialIds.has(entry.material))};
+}
 
 export function getSupplierDetails(data:Data,name:string) {
   const details = data.supplierDetails;
@@ -54,6 +86,23 @@ export function received(data: Data, id: string) {
   return round(data.receipts.flatMap(r => r.allocations).filter(a => a.entry === id).reduce((sum, a) => sum + a.quantity, 0));
 }
 export function round(value: number) { return Math.round((value + Number.EPSILON) * 1000) / 1000; }
+
+const planningDayFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+});
+export function currentPlanningDay() {
+  return planningDayFormatter.format(new Date());
+}
+export function planningBalance(entry: Entry, actual: number) {
+  return entry.canceled || entry.closed ? 0 : Math.max(0, round(entry.quantity - actual));
+}
+export function planningStatus(entry: Entry, actual: number, today: string): 'Cancelado'|'Entregue'|'Atrasado'|'Parcial'|'Pendente' {
+  if (entry.canceled) return 'Cancelado';
+  if (entry.closed || actual >= entry.quantity) return 'Entregue';
+  if (entry.date < today) return 'Atrasado';
+  return actual > 0 ? 'Parcial' : 'Pendente';
+}
+
 export function isProfileActive(profile: Pick<Profile,'active'>) {
   return profile.active !== false;
 }

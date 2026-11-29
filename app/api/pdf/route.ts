@@ -1,5 +1,6 @@
 import { createPdf } from '@/lib/pdf';
-import { getCalendar, hasPdfAccess } from '@/lib/model';
+import { getCurrentPublication, hasPdfAccess } from '@/lib/model';
+import { reportAttachment } from '@/lib/reports';
 import { identify, load } from '@/lib/server';
 export async function GET(request:Request) {
   const {data,credentials} = await load();
@@ -9,12 +10,12 @@ export async function GET(request:Request) {
   const month = params.get('month') || '';
   const version = params.get('version');
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return new Response(null,{status:400});
-  const publication = version ? data.publications.find(p=>p.id===version && p.month===month) : {
-    id:'preview',month,date:'',entries:data.entries.filter(e=>!e.canceled && e.date.startsWith(month+'-')),
-    calendar:getCalendar(data,month),materials:data.materials
-  };
+  const group = params.get('group');
+  if (!version && !group) return new Response('Selecione um grupo de materiais.',{status:400});
+  const publication = version ? data.publications.find(p=>p.id===version && p.month===month) :
+    group ? getCurrentPublication(data,month,group) : undefined;
   if (!publication) return new Response(null,{status:404});
   return new Response(createPdf(publication),{headers:{
-    'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="programacao-agregados-${month}.pdf"`,'Cache-Control':'no-store'
+    'Content-Type':'application/pdf','Content-Disposition':reportAttachment('mensal',month,'pdf',publication.groupName),'Cache-Control':'no-store'
   }});
 }

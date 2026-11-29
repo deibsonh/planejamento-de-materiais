@@ -1,6 +1,6 @@
 # Planejamento de Materiais
 
-A plataforma registra programação mensal, envios dos parceiros e recebimentos de materiais. A baixa vincula uma entrega a uma ou mais linhas da programação, com conversão por fornecedor e material. O PDF de divulgação usa as quantidades programadas e o calendário da versão selecionada.
+A plataforma registra programação mensal, entregas dos parceiros e materiais recebidos. A baixa vincula uma entrega a uma ou mais linhas da programação, com conversão por fornecedor e material.
 
 ## Demonstração local
 
@@ -24,16 +24,15 @@ Sem Supabase configurado, o servidor de desenvolvimento apresenta dados ilustrat
 
 Para migrar quem usava o link por e-mail, emita uma senha temporária com **Redefinir senha**. O envio de e-mails pelo Supabase Auth e o callback de login foram substituídos pelo login com senha.
 
-A base de produção começa vazia. Emissões do PDF podem usar a programação atual ou uma versão salva antes da divulgação. Consulte o histórico para identificar inclusões, alterações, cancelamentos e lançamentos.
+A base de produção começa vazia. Em **Relatórios**, selecione o mês e exporte a programação mensal, o resumo por material ou o acompanhamento da programação em PDF, imagem PNG ou CSV. Consulte o histórico para identificar inclusões, alterações, cancelamentos e lançamentos.
 
 ## Níveis de acesso
 
 | Nível | Acesso |
 | --- | --- |
-| Nível 1 | Consulta de registros e lançamento de envios para as combinações de fornecedor e material autorizadas |
-| Nível 2 | Visão geral, Programação, Envios e Recebimentos |
-| Nível 3 | Visão geral, Programação, Envios, Recebimentos e PDF mensal |
-| Nível 4 | Todas as áreas, exceto Perfis de acesso |
-| Nível 5 | Todas as áreas |
+| Nível 4 - Administrador | Todos os recursos |
+| Nível 3 - Gerenciador | Sem acesso a Perfis de acesso |
+| Nível 2 - Auxiliar | Sem acesso à Administração |
+| Nível 1 - Terceiro | Sem acesso a Relatórios |
 
-Os antigos tipos E, D, C, B e A correspondem aos níveis 1, 2, 3, 4 e 5, respectivamente. Os perfis preservam suas permissões cadastradas.
+Cada nível inferior acumula as restrições dos níveis acima. Novos perfis de terceiros consultam registros e registram entregas para as combinações de fornecedor e material autorizadas. Perfis existentes de operação aparecem no nível 1 e preservam as permissões já cadastradas.

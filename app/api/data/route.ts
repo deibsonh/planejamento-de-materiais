@@ -7,14 +7,14 @@ import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfigu
 
 function visible(data:Data,profile:Profile):Data {
   if (hasAdministrationAccess(profile)) return {...data,profiles:canManageProfiles(profile) ? data.profiles.filter(p=>!isBootstrapAdmin(p.email)) : []};
-  if (hasOperationalAccess(profile)) return {...data,supplierDetails:undefined,history:[],profiles:[],
+  if (hasOperationalAccess(profile)) return {...data,supplierDetails:undefined,history:[],profiles:[],pdfMaterialGroups:hasPdfAccess(profile) ? data.pdfMaterialGroups : undefined,
     publications:hasPdfAccess(profile) ? data.publications : []};
   const entries = data.entries.filter(e=>allowed(profile,e));
   const shipments = data.shipments.filter(e=>allowed(profile,e));
   return {...data,entries,shipments,receipts:data.receipts.filter(e=>allowed(profile,e)),
     conversions:data.conversions.filter(e=>allowed(profile,e)),
     suppliers:data.suppliers.filter(s=>profile.scopes.some(p=>p.supplier===s)),
-    supplierDetails:undefined,
+    supplierDetails:undefined,pdfMaterialGroups:undefined,
     materials:data.materials.filter(m=>profile.scopes.some(p=>p.material===m.id)),
     history:[],publications:[],profiles:[]};
 }
