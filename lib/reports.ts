@@ -2,24 +2,27 @@ import { calendarDays, currentPlanningDay, dateLabel, monthLabel, planningBalanc
 
 export const REPORTS = {
   mensal: {
-    title: 'Programação mensal',
-    description: 'Consulte as entregas programadas por dia, material e fornecedor.'
+    title: 'Calendário da Programação Mensal',
+    description: 'Consulte as entregas programadas por dia, material e fornecedor'
   },
   materiais: {
     title: 'Resumo por material',
-    description: 'Compare as quantidades programadas, recebidas no mês e pendentes por material.'
+    description: 'Compare as quantidades programadas, recebidas no mês e pendentes por material'
   },
   acompanhamento: {
     title: 'Acompanhamento da programação',
-    description: 'Confira a situação, os recebimentos vinculados e o saldo de cada linha da programação.'
+    description: 'Confira a situação, os recebimentos vinculados e o saldo de cada linha da programação'
   }
 } as const;
+
+export const MONTHLY_CALENDAR_TITLE = 'Calendário da Programação Mensal';
 
 export type ReportType = keyof typeof REPORTS;
 export function reportAttachment(type: ReportType, month: string, format: string, groupName?: string) {
   const group = groupName?.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/[. ]+$/u, '');
   const suffix = group ? ` - ${group}` : '';
-  const filename = `${month.replace('-', '.')} - ${REPORTS[type].title}${suffix}.${format}`;
+  const title = type === 'mensal' ? MONTHLY_CALENDAR_TITLE : REPORTS[type].title;
+  const filename = `${month.replace('-', '.')} - ${title}${suffix}.${format}`;
   const fallback = filename.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\x20-\x7e]/g, '_');
   const encodedFilename = encodeURIComponent(filename.toWellFormed()).replace(/['()*]/g, char=>`%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodedFilename}`;
@@ -165,7 +168,7 @@ function orderGroupRows(report: Report, materials: Data['materials'], pageSize: 
 
 export function buildReport(type: ReportType, data: Data, month: string, publication?: Publication, group?: MaterialGroupSelection): Report {
   if (type === 'mensal') {
-    if (!publication) throw new Error('Selecione um grupo de materiais ou uma versão da programação.');
+    if (!publication) throw new Error('Selecione um grupo de materiais ou uma versão da programação');
     const report = monthlyReport(publication);
     return publication.materialsPerPage ? orderGroupRows(report,publication.materials,publication.materialsPerPage) : report;
   }
@@ -188,6 +191,16 @@ function csvCell(value: ReportCell) {
 }
 
 export function createReportCsv(report: Report) {
-  const records = [report.columns.map(column => column.label), ...report.rows];
+  const padding = report.columns.slice(1).map(() => '');
+  const records = [
+    [report.title, ...padding],
+    [report.subtitle, ...padding],
+    report.columns.map(column => column.label.toLocaleUpperCase('pt-BR')),
+    ...report.rows
+  ];
+  return serializeReportCsv(records);
+}
+
+export function serializeReportCsv(records: ReportCell[][]) {
   return '\uFEFF' + records.map(row => row.map(csvCell).join(';')).join('\r\n') + '\r\n';
 }

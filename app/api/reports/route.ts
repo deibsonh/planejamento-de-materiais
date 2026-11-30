@@ -1,5 +1,5 @@
 import { getCurrentPublication, getPdfMaterials, hasPdfAccess, type Publication } from '@/lib/model';
-import { createPdf } from '@/lib/pdf';
+import { createMonthlyCsv, createMonthlyPng, createPdf } from '@/lib/pdf';
 import { createReportPdf, createReportPng } from '@/lib/report-render';
 import { buildReport, createReportCsv, reportAttachment, REPORTS, type ReportType } from '@/lib/reports';
 import { identify, load } from '@/lib/server';
@@ -41,10 +41,12 @@ export async function GET(request: Request) {
     }
 
     let body: string | ArrayBuffer;
-    if (format === 'pdf' && publication) {
-      body = createPdf(publication);
+    if (publication) {
+      if (format === 'pdf') body = createPdf(publication);
+      else if (format === 'png') body = await createMonthlyPng(publication);
+      else body = createMonthlyCsv(publication);
     } else {
-      const report = buildReport(reportType, data, month, publication, group);
+      const report = buildReport(reportType, data, month, undefined, group);
       if (format === 'pdf') body = createReportPdf(report);
       else if (format === 'png') body = await createReportPng(report);
       else body = createReportCsv(report);

@@ -1,11 +1,17 @@
 'use client';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { PasswordField } from './password-field';
+import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { allowed, dateLabel, deliveryDate, fmt, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, isProfileActive, listHolidays, monthLabel, planningBalance, planningStatus, received, currentMonth, currentPlanningDay, type Data, type MaterialType, type Profile } from '@/lib/model';
+import { ArrowRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
+import { ACCESS_LEVELS, allowed, canEditReceipts, canManageOperation, dateLabel, deliveryDate, fmt, getSupplierDetails, hasAdministrationAccess, hasPdfAccess, isProfileActive, listHolidays, monthLabel, planningBalance, planningStatus, received, currentMonth, currentPlanningDay, specialistSection, type Data, type MaterialType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
-import { MAX_MATERIALS_PER_PAGE } from '@/lib/model';
+import { planningInvoices, MAX_MATERIALS_PER_PAGE } from '@/lib/model';
 import { demoMonth } from '@/lib/seed';
-import { OperationForm, roleLabel, type Operation } from './workspace-forms';
+import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
+import { OperationForm, type Operation } from './workspace-forms';
+import { getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
 
 const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
 type ToastMessage = {type:keyof typeof toastIcons;title:string;description:string};
@@ -18,31 +24,35 @@ function Toast({message,onDismiss}:{message:ToastMessage;onDismiss:()=>void}) {
   </div>;
 }
 
-type Tab = 'Visão geral'|'Programação'|'Entregas'|'Recebidos'|'Relatórios'|'Cadastros'|'Perfis de acesso'|'Histórico';
 type State = {demo:boolean; profile:Profile|null; data:Data|null; mustChangePassword:boolean; canManageProfiles:boolean};
 const planningMenu = [
-  {label:'Visão geral',icon:LayoutDashboard},{label:'Programação',icon:CalendarDays},{label:'Entregas',icon:Truck},
+  {label:'Dashboard',icon:LayoutDashboard},{label:'Programação',icon:CalendarDays},{label:'Entregas',icon:Truck},
   {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
 const administrationMenu = [
-  {label:'Cadastros',icon:Settings2},{label:'Perfis de acesso',icon:Users},{label:'Histórico',icon:History}
+  {label:'Cadastros',icon:Settings2},{label:'Perfis',icon:Users},{label:'Histórico',icon:History}
 ] as const;
+function assignedTab(profile:Profile|null|undefined) {
+  return profile?.role==='partner' ? 'Entregas' : specialistSection(profile);
+}
 function canViewTab(tab:Tab,{profile,canManageProfiles}:State) {
   if (!profile) return false;
-  if (tab==='Perfis de acesso') return canManageProfiles;
+  const assigned = assignedTab(profile);
+  if (assigned) return tab===assigned;
+  if (tab==='Perfis') return canManageProfiles;
   if (tab==='Cadastros' || tab==='Histórico') return hasAdministrationAccess(profile);
   if (tab==='Relatórios') return hasPdfAccess(profile);
   return true;
 }
 const panelDescriptions: Record<Tab,string> = {
-  'Visão geral':'Acompanhe a programação e o andamento das entregas de materiais.',
-  'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha.',
-  'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras.',
-  'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação.',
-  'Relatórios':'Consulte e exporte os dados do mês selecionado.',
-  'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados.',
-  'Perfis de acesso':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados.',
-  'Histórico':'Consulte quem fez cada alteração no planejamento.'
+  'Dashboard':'Acompanhe a programação e o andamento das entregas de materiais',
+  'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha',
+  'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras',
+  'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação',
+  'Relatórios':'Consulte e exporte os dados do mês selecionado',
+  'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados',
+  'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
+  'Histórico':'Consulte quem fez cada alteração no planejamento'
 };
 const blank = '—';
 const reportFormats = [
@@ -94,14 +104,14 @@ function MaterialCell({code,material}:{code:string;material?:Data['materials'][n
 function Badge({label,tone}:{label:string;tone:string}) {
   return <span className={'badge '+tone}><i/>{label}</span>;
 }
-function Table({columns,children,empty,emptyLabel='Nenhum registro para os filtros selecionados.'}:{columns:string[];children:ReactNode;empty?:boolean;emptyLabel?:string}) {
-  return <div className="table-scroll"><table><thead><tr>{columns.map((c,i)=><th key={i} className={c==='Ações'?'actions-heading':undefined}>{c}</th>)}</tr></thead><tbody>
+function Table({columns,children,empty,emptyLabel='Nenhum registro para os filtros selecionados',tableClassName}:{columns:string[];children:ReactNode;empty?:boolean;emptyLabel?:string;tableClassName?:string}) {
+  return <div className="table-scroll"><table className={tableClassName}><thead><tr>{columns.map((c,i)=><th key={i} className={c==='Ações'?'actions-heading':undefined}>{c}</th>)}</tr></thead><tbody>
     {empty ? <tr><td colSpan={columns.length} className="empty">{emptyLabel}</td></tr> : children}
   </tbody></table></div>;
 }
-function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst=false,pageSize=10,onPageSizeChange}:{
+function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst=false,pageSize=10,onPageSizeChange,tableClassName}:{
   label:string;columns:string[];items:T[];emptyLabel?:string;renderRow:(item:T,index:number)=>ReactNode;
-  newestFirst?:boolean;pageSize?:number;onPageSizeChange?:(size:number)=>void;
+  newestFirst?:boolean;pageSize?:number;onPageSizeChange?:(size:number)=>void;tableClassName?:string;
 }) {
   const pageCount = Math.max(1,Math.ceil(items.length/pageSize));
   const [selectedPage,setPage] = useState(1);
@@ -111,7 +121,7 @@ function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst
   const end = items.length-offset;
   const pageItems = newestFirst ? items.slice(offset,offset+pageSize) : items.slice(Math.max(0,end-pageSize),end).reverse();
   return <>
-    <Table columns={columns} empty={!items.length} emptyLabel={emptyLabel}>
+    <Table columns={columns} empty={!items.length} emptyLabel={emptyLabel} tableClassName={tableClassName}>
       {pageItems.map((item,index)=>renderRow(item,offset+index))}
     </Table>
     <nav className={onPageSizeChange?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
@@ -200,26 +210,41 @@ function HeroArt() {
   </svg>;
 }
 
+function AppName() {
+  return <>Planejamento<br/> de Materiais</>;
+}
+
 export default function Workspace() {
+  const router = useRouter();
+  const pathname = usePathname();
   const [state,setState] = useState<State|null>(null);
+  const requestedTab = getWorkspaceTab(pathname.slice(1)) ?? 'Dashboard';
+  const restricted = Boolean(state?.data && !canViewTab(requestedTab,state));
+  const tab = restricted ? assignedTab(state?.profile) ?? 'Dashboard' : requestedTab;
   const [failure,setFailure] = useState('');
   const [month,setMonth] = useState(demoMonth);
   const [reportGroupId,setReportGroupId] = useState('');
   const [selectedReportType,setSelectedReportType] = useState<ReportType>('mensal');
   const [today,setToday] = useState(currentPlanningDay);
-  const [tab,setTab] = useState<Tab>('Visão geral');
   const [filter,setFilter] = useState('');
   const [supplierFilter,setSupplierFilter] = useState('');
   const [planningPageSize,setPlanningPageSize] = useState(10);
-  const [statusFilter,setStatusFilter] = useState(inProgressFilter);
+  const [statusFilter,setStatusFilter] = useState(tab==='Programação' ? inProgressFilter : '');
   const [historyFilters,setHistoryFilters] = useState(emptyHistoryFilters);
   const [operation,setOperation] = useState<Operation|null>(null);
   const [toast,setToast] = useState<ToastMessage|null>(null);
   const [account,setAccount] = useState(false);
   const [mobile,setMobile] = useState(false);
-  const [loginResult,setLoginResult] = useState('');
   const [accessPending,setAccessPending] = useState(false);
   const recoveryDialog = useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    setFilter('');
+    setSupplierFilter('');
+    setStatusFilter(tab==='Programação' ? inProgressFilter : '');
+    setOperation(null);
+    setMobile(false);
+  },[tab]);
+  useEffect(()=>{if (restricted) router.replace(workspacePath(tab));},[restricted,router,tab]);
   async function reload() {
     const response = await fetch('/api/data',{cache:'no-store'});
     const result = await response.json();
@@ -239,67 +264,81 @@ export default function Workspace() {
   },[]);
   useEffect(()=>{if(toast){const timer=setTimeout(()=>setToast(null),toast.type==='error'||toast.type==='warning'?7000:5500); return ()=>clearTimeout(timer);}},[toast]);
   async function send(input:Record<string,unknown>) {
-    const response = await fetch('/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
+    const response = await fetch(input.action==='accountSettings' ? '/api/account' : '/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    const refreshed = await reload();
+    await reload();
     if (input.action==='deletePdfMaterialGroup' && input.id===reportGroupId) setReportGroupId('');
-    if (!canViewTab(tab,refreshed)) go('Visão geral');
-    if (input.action==='setProfileActive') {
+    if (input.action==='accountSettings') {
+      setToast({type:'success',title:'Configurações salvas',description:'Os dados da sua conta foram atualizados'});
+    } else if (input.action==='setProfileActive') {
       setToast(input.active
-        ? {type:'success',title:'Acesso reativado',description:'O perfil pode voltar a entrar no portal.'}
-        : {type:'warning',title:'Acesso desativado',description:'O perfil perdeu o acesso ao portal.'});
+        ? {type:'success',title:'Acesso reativado',description:'O perfil pode voltar a entrar no portal'}
+        : {type:'warning',title:'Acesso desativado',description:'O perfil perdeu o acesso ao portal'});
     } else if (input.action==='clearHistory') {
-      setToast({type:'success',title:'Histórico atualizado',description:'Os registros selecionados foram excluídos.'});
-    } else if (['deleteMaterial','deletePdfMaterialGroup','deleteSupplier','deleteConversion','deleteHoliday','deleteEntry','deleteShipment','deleteReceipt','deleteShipmentLogged','deleteReceiptLogged'].includes(String(input.action))) {
-      setToast({type:'success',title:'Registro excluído',description:'O registro foi removido da listagem.'});
+      setToast({type:'success',title:'Histórico atualizado',description:'Os registros selecionados foram excluídos'});
+    } else if (['deleteMaterial','deletePdfMaterialGroup','deleteSupplier','deleteConversion','deleteHoliday','deleteShipmentLogged','deleteReceiptLogged'].includes(String(input.action))) {
+      setToast({type:'success',title:'Registro excluído',description:'O registro foi removido da listagem'});
     } else if (input.action==='entryMonth') {
-      setToast({type:'success',title:'Programação salva',description:'As quantidades informadas foram registradas no calendário.'});
+      setToast({type:'success',title:'Programação salva',description:'As quantidades informadas foram registradas no calendário'});
     } else if (input.action==='shipment' && !input.id) {
-      setToast({type:'success',title:'Entrega registrada',description:'A entrega está aguardando aprovação na aba Recebidos.'});
+      setToast({type:'success',title:'Entrega registrada',description:'A entrega está aguardando aprovação na aba Recebidos'});
     } else if (input.action==='receipt' && input.approveShipment) {
-      setToast({type:'success',title:'Recebimento aprovado',description:'A baixa foi registrada na programação.'});
+      setToast({type:'success',title:'Recebimento aprovado',description:'A baixa foi registrada na programação'});
     } else if (input.action==='rejectShipment') {
-      setToast({type:'warning',title:'Entrega reprovada',description:'A situação da entrega foi atualizada.'});
+      setToast({type:'warning',title:'Entrega reprovada',description:'A situação da entrega foi atualizada'});
     } else if (input.action==='undoShipmentRejection') {
-      setToast({type:'success',title:'Reprovação desfeita',description:'A entrega voltou a aguardar aprovação.'});
+      setToast({type:'success',title:'Reprovação desfeita',description:'A entrega voltou a aguardar aprovação'});
     } else if (input.action==='cancel') {
-      setToast({type:'warning',title:'Programação cancelada',description:'A entrega foi retirada da programação ativa.'});
+      setToast({type:'warning',title:'Programação cancelada',description:'A entrega foi retirada da programação ativa'});
     } else {
-      setToast({type:'default',title:'Alteração salva',description:'Os dados do planejamento foram atualizados.'});
+      setToast({type:'default',title:'Alteração salva',description:'Os dados do planejamento foram atualizados'});
     }
   }
 
-  function go(next:Tab) {setTab(next);setFilter('');setSupplierFilter('');setStatusFilter(next==='Programação'?inProgressFilter:'');setMobile(false);}
+  function go(next:Tab) {router.push(workspacePath(next));}
   async function access(email:string,password?:string) {
     const response = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     const next = await reload();
-    go('Visão geral');
     setAccount(false);
-    if (next.demo && next.profile) setToast({type:'info',title:'Perfil de demonstração',description:`Você está visualizando o portal como ${next.profile.name}.`});
+    if (next.demo && next.profile) setToast({type:'info',title:'Perfil de demonstração',description:`Você está visualizando o portal como ${next.profile.name}`});
   }
   async function submitAccess(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (accessPending) return;
-    const form = new FormData(event.currentTarget);
-    const password = String(form.get('password') ?? '');
+    const formElement = event.currentTarget;
+    clearFormFieldErrors(formElement);
+    const form = Object.fromEntries(new FormData(formElement));
     setAccessPending(true);
-    setLoginResult('');
+    setToast(null);
     try {
       if (state?.demo) {
         await access('');
       } else if (state?.mustChangePassword) {
-        if (password!==form.get('confirmation')) throw new Error('As senhas não coincidem.');
+        const validation = changePasswordFormInput.safeParse(form);
+        if (!validation.success) {
+          const {path,message} = validation.error.issues[0];
+          highlightFormField(formElement,path.map(String).join('.'));
+          throw new Error(message);
+        }
+        const {password} = validation.data;
         const response = await fetch('/api/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
         if (!response.ok) throw new Error((await response.json()).error);
         await reload();
       } else {
-        await access(String(form.get('email') ?? ''),password);
+        const validation = loginFormInput.safeParse(form);
+        if (!validation.success) {
+          const {path,message} = validation.error.issues[0];
+          highlightFormField(formElement,path.map(String).join('.'));
+          throw new Error(message);
+        }
+        const {email,password} = validation.data;
+        await access(email,password);
       }
     } catch (error) {
-      setLoginResult(error instanceof Error ? error.message : 'Não foi possível acessar a conta.');
+      setToast({type:'error',title:'Confira os dados',description:error instanceof Error ? error.message : 'Não foi possível acessar a conta'});
     } finally {
       setAccessPending(false);
     }
@@ -307,13 +346,13 @@ export default function Workspace() {
   async function signOut() {
     try {
       const response = await fetch('/api/logout',{method:'POST'});
-      if (!response.ok) throw new Error('Não foi possível sair.');
+      if (!response.ok) throw new Error('Não foi possível sair');
       setAccount(false);
-      setLoginResult('');
+      setToast(null);
       await reload();
-      go('Visão geral');
+      router.replace(overviewPath);
     } catch {
-      setToast({type:'error',title:'Falha ao sair',description:'Tente encerrar a sessão novamente.'});
+      setToast({type:'error',title:'Falha ao sair',description:'Tente encerrar a sessão novamente'});
     }
   }
   const data = state?.data;
@@ -325,21 +364,20 @@ export default function Workspace() {
       {state ? <div className="login-layout">
         <div className="login-brand">
           <span className="login-brand-mark"><CalendarDays size={28} aria-hidden="true"/></span>
-          <p>Planejamento<br/> de Materiais</p>
+          <p><AppName/></p>
           <span className="login-brand-name">Gerenciamento de ponta a ponta</span>
         </div>
         <section className="login-card" aria-labelledby="login-title">
           <h1 id="login-title">{state.demo ? 'Perfil indisponível' : changingPassword ? 'Defina sua nova senha' : 'Acesse sua conta'}</h1>
-          <form key={changingPassword ? 'change' : 'login'} onSubmit={submitAccess}>
+          <form key={changingPassword ? 'change' : 'login'} noValidate onSubmit={submitAccess} onChange={clearChangedFieldError}>
             {!state.demo && (changingPassword ? <>
-              <p>Substitua a senha temporária para acessar o planejamento.</p>
-              <label>Nova senha<input type="password" name="password" autoComplete="new-password" placeholder="Informe a nova senha" required/></label>
-              <label>Confirme a nova senha<input type="password" name="confirmation" autoComplete="new-password" placeholder="Repita a nova senha" required/></label>
+              <p>Substitua a senha temporária para acessar o planejamento</p>
+              <PasswordField label="Nova senha" name="password" autoComplete="new-password" placeholder="Informe a nova senha"/>
+              <PasswordField label="Confirme a nova senha" name="confirmation" autoComplete="new-password" placeholder="Repita a nova senha"/>
             </> : <>
-              <label>E-mail<input name="email" type="email" autoComplete="username" required placeholder="Seu e-mail de trabalho"/></label>
-              <label>Senha<input name="password" type="password" autoComplete="current-password" required placeholder="Informe sua senha"/></label>
+              <label>E-mail<input name="email" type="email" autoComplete="username" placeholder="Seu e-mail de trabalho"/></label>
+              <PasswordField label="Senha" name="password" autoComplete="current-password" placeholder="Informe sua senha"/>
             </>)}
-            {loginResult && <p className="form-error" role="alert">{loginResult}</p>}
             <button className="button primary login-submit" type="submit" disabled={accessPending}>
               {accessPending ? (changingPassword?'Salvando…':'Entrando…') : state.demo ? 'Voltar como administrador' : changingPassword ? 'Salvar senha' : 'Entrar'}
               <ArrowRight size={17} aria-hidden="true"/>
@@ -352,8 +390,8 @@ export default function Workspace() {
       </div> : <section className="login-loading" aria-labelledby="loading-title" role={failure?'alert':'status'}>
         <span className="login-brand-mark"><CalendarDays size={27} aria-hidden="true"/></span>
         <span className="app-title">Planejamento de Materiais</span>
-        <h1 id="loading-title">{failure ? 'Configuração do ambiente' : 'Carregando planejamento…'}</h1>
         {failure ? <p>{failure}</p> : <div className="login-progress" aria-hidden="true"><span/></div>}
+        <p id="loading-title">{failure ? 'configuração do ambiente' : 'carregando'}</p>
       </section>}
       <dialog className="dialog recovery-dialog" ref={recoveryDialog} aria-labelledby="recovery-title" aria-describedby="recovery-description"
         onClick={event=>{if(event.target===event.currentTarget) event.currentTarget.close();}}>
@@ -363,15 +401,17 @@ export default function Workspace() {
             <button className="icon-button" type="button" aria-label="Fechar" onClick={()=>recoveryDialog.current?.close()}><X size={18}/></button>
           </div>
           <h2 id="recovery-title">Recuperar senha</h2>
-          <p id="recovery-description">Entre em contato com o administrador para solicitar uma nova senha temporária.</p>
+          <p id="recovery-description">Entre em contato com o administrador para solicitar uma nova senha temporária</p>
           <button className="button primary" type="button" autoFocus onClick={()=>recoveryDialog.current?.close()}>Entendi</button>
         </div>
       </dialog>
       {notification}
     </main>;
   }
-  const operational = hasOperationalAccess(profile);
-  const canDeletePermanently = state.canManageProfiles;
+  const canPlan = canManageOperation(profile,'Programação');
+  const canReceive = canManageOperation(profile,'Recebidos');
+  const canChangeReceipts = canEditReceipts(profile);
+  const canClearHistory = hasAdministrationAccess(profile);
   const visiblePlanningMenu = planningMenu.filter(({label})=>canViewTab(label,state));
   const visibleAdministrationMenu = administrationMenu.filter(({label})=>canViewTab(label,state));
   const materials = new Map(data.materials.map(m=>[m.id,m]));
@@ -382,15 +422,23 @@ export default function Workspace() {
   const entries = selectedMonth.filter(e=>!e.canceled);
   const shipments = data.shipments.filter(e=>deliveryDate(e).startsWith(month+'-'));
   const receipts = data.receipts.filter(e=>e.date.startsWith(month+'-'));
-  const open = entries.filter(e=>!e.closed && received(data,e.id)<e.quantity);
+  const linkedShipments = new Set(data.receipts.map(receipt=>receipt.shipment));
+  const shipmentSituation = (shipment:{id:string;rejected?:boolean}):keyof typeof receiptStatuses =>
+    shipment.rejected ? 'Reprovado' : linkedShipments.has(shipment.id) ? 'Aprovado' : 'Aguardando';
+  const approvedReceipts = receipts.filter(receipt=>receipt.shipment);
+  const entryStatuses = entries.map(entry=>planningStatus(entry,received(data,entry.id),today));
+  const pendingCount = entryStatuses.filter(status=>status!=='Entregue').length;
   const counts = [
-    {label:'Entregas programadas',value:entries.length,caption:'Linhas ativas no mês',icon:CalendarDays,tone:'mint'},
-    {label:'Entregas registradas',value:shipments.length,caption:'Cargas informadas por parceiros',icon:Truck,tone:'sky'},
-    {label:'Recebidos',value:receipts.length,caption:'Entradas registradas no mês',icon:PackageCheck,tone:'violet'},
-    {label:'Entregas pendentes',value:open.length,caption:'Linhas com saldo em aberto',icon:Clock3,tone:'peach'}
+    {label:'Entregas programadas',value:entries.length,caption:'Programações para este mês',icon:CalendarDays},
+    {label:'Entregas atrasadas',value:entryStatuses.filter(status=>status==='Atrasado').length,caption:'Programações com situação atrasado',icon:Clock3},
+    {label:'Entregas aguardando',value:shipments.filter(shipment=>shipmentSituation(shipment)==='Aguardando').length,caption:'Entregas aguardando aprovação',icon:Truck},
+    {label:'Entregas finalizadas',value:approvedReceipts.length,caption:'Recebidos com situação aprovado',icon:PackageCheck}
   ];
   const planning = tab==='Programação';
-  const overview = tab==='Visão geral';
+  const entriesWithReceipts = new Set(planning && canReceive
+    ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
+    : []);
+  const overview = tab==='Dashboard';
   const scheduledView = planning || overview;
   const matchingScope = (record:{supplier:string;material:string}) =>
     (!filter || record.material===filter) && (!supplierFilter || record.supplier===supplierFilter);
@@ -402,12 +450,23 @@ export default function Workspace() {
       (statusFilter===inProgressFilter ? label==='Pendente' || label==='Parcial' || label==='Atrasado' : label===statusFilter))
     .sort((a,b)=>a.entry.date.localeCompare(b.entry.date)) : [];
   const holidays = tab==='Cadastros' && canViewTab(tab,state) ? listHolidays(data) : [];
-  const profileInitials = operational ? 'RO' : profile.name.slice(0,2).toUpperCase();
-  const primaryTitle = operational ? 'Nova programação':'Registrar entrega';
-  const primary = ()=>setOperation({kind:operational?'entryMonth':'shipment'});
-  const linkedShipments = new Set(tab==='Entregas' || tab==='Recebidos' ? data.receipts.map(receipt=>receipt.shipment) : []);
-  const shipmentSituation = (shipment:{id:string;rejected?:boolean}):keyof typeof receiptStatuses =>
-    shipment.rejected ? 'Reprovado' : linkedShipments.has(shipment.id) ? 'Aprovado' : 'Aguardando';
+  const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
+  const primaryTitle = canPlan ? 'Nova programação':'Registrar entrega';
+  const primary = ()=>setOperation({kind:canPlan?'entryMonth':'shipment'});
+  function openDeliveryAction(kind:'shipment'|'deleteShipmentLogged',shipment:{id:string;rejected?:boolean}) {
+    if (kind==='shipment' && shipment.rejected) {
+      setToast({type:'warning',title:'Entrega reprovada',
+        description:'Não é possível editar esta entrega enquanto ela estiver reprovada.'});
+      return;
+    }
+    if (linkedShipments.has(shipment.id)) {
+      const action = kind==='shipment' ? 'alterar' : 'excluir';
+      setToast({type:'warning',title:'Entrega com recebimento aprovado',
+        description:`Não é possível ${action} esta entrega porque existe um recebimento aprovado vinculado.`});
+      return;
+    }
+    setOperation({kind,id:shipment.id});
+  }
   const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
     shipment, situation:shipmentSituation(shipment)
   })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
@@ -445,28 +504,35 @@ export default function Workspace() {
       </select></FilterField>}
     </div>;
   }
+  const invoicedEntries = new Set((data.planningInvoices ?? planningInvoices(data.shipments,data.receipts)).map(invoice=>invoice.entry));
   function planningTable() {
-    const columns = ['Entrega','Material','Fornecedor','Programado','Recebido','Pendente','Situação',...(operational?['Ações']:[])];
+    const columns = ['Entrega','Material','Fornecedor','Programado','Recebido','Pendente','Faturado','Situação',...(canPlan?['Ações']:[])];
     const renderRow = ({entry:e,actual,label}:typeof ordered[number])=>{
         const material=materials.get(e.material);
         const balance = planningBalance(e,actual);
+        const hasReceipts = entriesWithReceipts.has(e.id);
         return <tr key={e.id}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>
           <td>{e.supplier}</td>{quantityCell(e.quantity,material?.unit)}
           {quantityCell(actual,material?.unit)}
           {quantityCell(balance,material?.unit)}
+          <td>{invoicedEntries.has(e.id) ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          {operational && <RowActions label="Ações da programação">
-            <button type="button" onClick={()=>setOperation({kind:'entry',id:e.id})} disabled={e.canceled||e.closed}>Editar programação</button>
-            <button type="button" onClick={()=>setOperation({kind:'receipt',id:e.id})} disabled={e.canceled||e.closed||actual>=e.quantity}>Registrar recebido</button>
-            <button type="button" className="danger" onClick={()=>setOperation({kind:'cancel',id:e.id})} disabled={e.canceled||e.closed||actual>=e.quantity}>Cancelar programação</button>
-            {canDeletePermanently&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir definitivamente</button>}
-          </RowActions>}
+          {canPlan && (label!=='Entregue' || hasReceipts ? <RowActions label="Ações da programação">
+            {label==='Entregue'&&hasReceipts&&<button type="button" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</button>}
+            {label!=='Entregue'&&<>
+              {invoicedEntries.has(e.id)&&<button type="button" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:e.id})}>Ver faturamento</button>}
+              <button type="button" onClick={()=>setOperation({kind:'entry',id:e.id})} disabled={e.canceled}>Editar programação</button>
+              {canManageOperation(profile,'Entregas') && <button type="button" onClick={()=>setOperation({kind:'shipment',entryId:e.id})} disabled={e.canceled}>Registrar entrega</button>}
+              {canReceive&&<button type="button" onClick={()=>setOperation({kind:'receipt',id:e.id})} disabled={e.canceled}>Registrar recebido</button>}
+              <button type="button" className="danger" onClick={()=>setOperation({kind:'cancel',id:e.id})} disabled={e.canceled}>Cancelar programação</button>
+            </>}
+          </RowActions> : <td/>)}
         </tr>;
     };
     if (planning) return <PaginatedTable key={paginationKey}
-      label="programação do mês" columns={columns} items={ordered} newestFirst renderRow={renderRow}
+      label="programação do mês" columns={columns} items={ordered} newestFirst renderRow={renderRow} tableClassName="movement-table"
       pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}/>;
-    return <Table columns={columns} empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados.">{ordered.map(renderRow)}</Table>;
+    return <Table columns={columns} tableClassName="movement-table" empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados">{ordered.map(renderRow)}</Table>;
   }
   const history = tab==='Histórico' ? data.history : [];
   const authorQuery = normalizeSearch(historyFilters.author);
@@ -483,17 +549,18 @@ export default function Workspace() {
   return <div className="shell">
     {mobile && <button className="mobile-overlay" aria-label="Fechar navegação" onClick={()=>setMobile(false)}/>}
     <aside className={'sidebar '+(mobile?'mobile-open':'')}>
-      <span className="app-title">Planejamento de Materiais</span>
-      <div className="nav"><p>PLANEJAMENTO</p>{visiblePlanningMenu.map(({label,icon:Icon})=><button className={tab===label?'active':''} key={label} onClick={()=>go(label)}><Icon size={17}/>{label}</button>)}
-        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({label,icon:Icon})=><button className={tab===label?'active':''} key={label} onClick={()=>go(label)}><Icon size={17}/>{label}</button>)}</>}
+      <span className="app-title"><AppName/></span>
+      <div className="nav"><p>PLANEJAMENTO</p>{visiblePlanningMenu.map(({label,icon:Icon})=><Link key={label} href={workspacePath(label)} aria-current={tab===label?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}
+        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({label,icon:Icon})=><Link key={label} href={workspacePath(label)} aria-current={tab===label?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}</>}
       </div>
       <div className="sidebar-bottom">
         <div className="account-wrap">
-          <button className="account" onClick={()=>setAccount(!account)}><span className="avatar">{profileInitials}</span><span><strong>{profile.name}</strong><small>{roleLabel[profile.role]}</small></span><ChevronsUpDown size={14}/></button>
+          <button className="account" type="button" aria-expanded={account} onClick={()=>setAccount(!account)}><span className="avatar">{profileInitials}</span><span><strong>{profile.name}</strong><small title={profile.email}>{profile.email}</small></span></button>
           {account && <div className="pop account-pop">
-            {state.demo ? <><span>Visualizar como</span><button onClick={()=>void access('').catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>{roleLabel.admin}</button>
-              {data.profiles.filter(isProfileActive).map(p=><button key={p.email} onClick={()=>void access(p.email).catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>{p.name} · {roleLabel[p.role]}</button>)}</>
-              : <button onClick={()=>void signOut()}><LogOut size={15}/> Sair</button>}
+            {state.demo && <><span>Visualizar como</span><button onClick={()=>void access('').catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>Administrador</button>
+              {data.profiles.filter(isProfileActive).map(p=><button key={p.email} onClick={()=>void access(p.email).catch(e=>setToast({type:'error',title:'Perfil indisponível',description:e.message}))}>{p.name}</button>)}</>}
+            <button type="button" onClick={()=>{setAccount(false);setOperation({kind:'accountSettings'});}}><Settings2 size={15}/> Configurações</button>
+            {!state.demo && <button onClick={()=>void signOut()}><LogOut size={15}/> Sair</button>}
           </div>}
         </div>
       </div>
@@ -506,15 +573,15 @@ export default function Workspace() {
         <div className="page-heading"><div><h1>{tab}</h1><p>{panelDescriptions[tab]}</p></div>
           <div className="heading-actions">
             {visiblePlanningMenu.some(item=>item.label===tab) && <div className="month-control"><button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button><label><CalendarDays size={16}/><span>{monthLabel(month)}</span><ChevronDown size={12}/><input type="month" aria-label="Selecionar mês" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label><button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button></div>}
-            {(tab==='Visão geral'||tab==='Programação'&&operational) && <button className="button primary" onClick={primary}><Plus size={17}/>{primaryTitle}</button>}
+            {(tab==='Dashboard'||tab==='Programação'&&canPlan) && <button className="button primary" onClick={primary}><Plus size={17}/>{primaryTitle}</button>}
             {tab==='Entregas' && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
-            {tab==='Recebidos' && operational && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
-            {tab==='Perfis de acesso' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
+            {tab==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
+            {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>
         </div>
-        {tab==='Visão geral' && <>
-          <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO MENSAL</span><h2>{monthLabel(month)}</h2><p>{open.length ? `${open.length} ${open.length===1?'linha com saldo pendente':'linhas com saldo pendente'} na programação.` : 'Nenhuma entrega pendente neste mês.'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
-          <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon,tone})=><article key={label} className="metric"><span className={'metric-icon '+tone}><Icon size={19}/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
+        {tab==='Dashboard' && <>
+          <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO MENSAL</span><h2>{monthLabel(month)}</h2><p>{pendingCount ? `${pendingCount} ${pendingCount===1 ? 'programação' : 'programações'} com situação em andamento` : 'Nenhuma programação pendente neste mês'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
+          <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon})=><article key={label} className="metric"><span className="metric-icon"><Icon size={19} aria-hidden="true"/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
         </>}
         {scheduledView&& <section className="panel planning-table">
           <div className="panel-heading">
@@ -543,17 +610,12 @@ export default function Workspace() {
               <tr key={s.id}><DateCell date={deliveryDate(s)}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>
                 {quantityCell(s.quantity,s.unit)}<td>{s.nf||blank}</td><td>{s.freight||blank}</td><td>{s.author}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
                 <RowActions label="Ações da entrega">
-                  <button type="button" onClick={()=>{
+                  {situation==='Aprovado'&&<button type="button" onClick={()=>{
                     const receipt = data.receipts.find(record=>record.shipment===s.id);
-                    setOperation(receipt ? {kind:'receiptDetails',id:receipt.id} : {kind:'receiptDetails',shipmentId:s.id});
-                  }}>Ver detalhes</button>
-                  {operational && situation==='Aguardando'&&<button type="button" className="danger" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>}
-                  {operational && situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
-                  {allowed(profile,s)&&<>
-                    <button type="button" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</button>
-                    <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</button>
-                  </>}
-                  {canDeletePermanently&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteShipment',id:s.id})}>Excluir definitivamente</button>}
+                    if (receipt) setOperation({kind:'receiptDetails',id:receipt.id});
+                  }}>Ver detalhes</button>}
+                  {situation==='Aguardando'&&allowed(profile,s)&&<button type="button" onClick={()=>openDeliveryAction('shipment',s)}>Editar entrega</button>}
+                  {situation!=='Aprovado'&&allowed(profile,s)&&<button type="button" className="danger" onClick={()=>openDeliveryAction('deleteShipmentLogged',s)}>Excluir entrega</button>}
                 </RowActions>
               </tr>}/>
         </section>}
@@ -561,7 +623,7 @@ export default function Workspace() {
           <div className="panel-heading">
             <div>
               <h2>Materiais recebidos</h2>
-              <p>Confira as entregas pendentes e os recebimentos registrados.</p>
+              <p>Confira as entregas pendentes e os recebimentos registrados</p>
             </div>
             {toolbar()}
           </div>
@@ -572,27 +634,25 @@ export default function Workspace() {
                 const s = row.shipment;
                 return <tr key={s.id}><DateCell date={row.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>{quantityCell(s.quantity,s.unit)}<td>{blank}</td><td>{s.nf||blank}</td><td>{s.freight||blank}</td>
                   <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-                  <RowActions label="Ações da entrega">
-                    <button type="button" onClick={()=>setOperation({kind:'receiptDetails',shipmentId:s.id})}>Ver detalhes</button>
-                    {operational && row.situation==='Aguardando' && <>
-                      <button type="button" onClick={()=>setOperation({kind:'receipt',shipmentId:s.id})}>Aprovar recebimento</button>
-                      <button type="button" className="danger" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>
+                  {canReceive ? <RowActions label="Ações da entrega">
+                    {row.situation==='Aguardando' && <>
+                      <button type="button" onClick={()=>setOperation({kind:'receipt',shipmentId:s.id})}>Aprovar entrega</button>
+                      <button type="button" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>
                     </>}
-                    {operational && row.situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
-                  </RowActions>
+                    {row.situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
+                  </RowActions> : <td/>}
                 </tr>;
               }
               const r = row.receipt;
               return <tr key={r.id}><DateCell date={r.date}/><MaterialCell code={r.material} material={materials.get(r.material)}/><td>{r.supplier}</td>{quantityCell(r.quantity,r.unit)}{quantityCell(r.converted,materials.get(r.material)?.unit)}<td>{r.nf||blank}</td><td>{r.freight||blank}</td>
               <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-              <RowActions label="Ações do recebimento">
-                <button type="button" onClick={()=>setOperation({kind:'receiptDetails',id:r.id})}>Ver detalhes</button>
-                {canDeletePermanently&&<>
-                  <button type="button" onClick={()=>setOperation({kind:'receipt',id:r.id})}>Editar recebido</button>
+              {row.situation==='Aprovado'||canChangeReceipts ? <RowActions label="Ações do recebimento">
+                {row.situation==='Aprovado'&&<button type="button" onClick={()=>setOperation({kind:'receiptDetails',id:r.id})}>Ver detalhes</button>}
+                {canChangeReceipts&&<>
+                  {row.situation!=='Aprovado'&&<button type="button" onClick={()=>setOperation({kind:'receipt',id:r.id})}>Editar recebido</button>}
                   <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r.id})}>Excluir recebido</button>
-                  <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteReceipt',id:r.id})}>Excluir definitivamente</button>
                 </>}
-              </RowActions></tr>;
+              </RowActions> : <td/>}</tr>;
             }}/>
         </section>}
         {tab==='Relatórios'&&canViewTab(tab,state)&& <div className="report-grid">
@@ -603,7 +663,7 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo grupo
               </button>
             </div>
-            <PaginatedTable label="grupos de materiais" columns={['Grupo','Materiais','Máximo por página','Ações']} items={reportGroups} emptyLabel="Nenhum grupo cadastrado."
+            <PaginatedTable label="grupos de materiais" columns={['Grupo','Materiais','Máximo por página','Ações']} items={reportGroups} emptyLabel="Nenhum grupo cadastrado"
               renderRow={group=><tr key={group.id}>
                 <td><strong>{group.name}</strong></td><td>{group.materialIds.filter(id=>materials.has(id)).length}</td>
                 <td>{group.materialsPerPage ?? MAX_MATERIALS_PER_PAGE}</td>
@@ -614,7 +674,7 @@ export default function Workspace() {
             <div className="panel-heading">
               <div>
                 <h2 id="report-export-title">Gerar relatório</h2>
-                <p>Escolha o grupo de materiais e o tipo de relatório para exportar.</p>
+                <p>Escolha o grupo de materiais e o tipo de relatório para exportar</p>
               </div>
               <div className="report-export-controls">
                 <div className="tools report-group-filter">
@@ -624,7 +684,7 @@ export default function Workspace() {
                   </select>
                 </div>
                 <div className="report-downloads">
-                  {reportGroupEmpty ? <span>Adicione materiais ao grupo para exportar.</span> :
+                  {reportGroupEmpty ? <span>Adicione materiais ao grupo para exportar</span> :
                     <ReportExportLinks type={selectedReportType} month={month} group={reportGroup?.id}/>}
                 </div>
               </div>
@@ -670,7 +730,7 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo fornecedor
               </button>
             </div>
-            <PaginatedTable label="fornecedores" columns={['Código','Nome do fornecedor','Nome do responsável','E-mail','Contato','Ações']} items={data.suppliers} emptyLabel="Nenhum fornecedor cadastrado."
+            <PaginatedTable label="fornecedores" columns={['Código','Nome do fornecedor','Nome do responsável','E-mail','Contato','Ações']} items={data.suppliers} emptyLabel="Nenhum fornecedor cadastrado"
               renderRow={name=>{
                 const details = getSupplierDetails(data,name);
                 return <tr key={name}>
@@ -709,7 +769,7 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo feriado
               </button>
             </div>
-            <PaginatedTable label="feriados" columns={['Data','Nome do feriado','Recorrência','Ações']} items={holidays} emptyLabel="Nenhum feriado cadastrado."
+            <PaginatedTable label="feriados" columns={['Data','Nome do feriado','Recorrência','Ações']} items={holidays} emptyLabel="Nenhum feriado cadastrado"
               renderRow={holiday=>{
                 const action = holiday.active ? 'Desativar feriado' : 'Reativar feriado';
                 return <tr key={holiday.date}>
@@ -723,14 +783,14 @@ export default function Workspace() {
               }}/>
           </section>
         </div>}
-        {tab==='Perfis de acesso'&&canViewTab(tab,state)&& <>
+        {tab==='Perfis'&&canViewTab(tab,state)&& <>
           <section className="panel catalog-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Gerencie os perfis</p></div></div>
             <PaginatedTable label="perfis de acesso" columns={['Perfil','E-mail','Tipo','Ações']} items={data.profiles} renderRow={p=>{
               const active = isProfileActive(p);
               const ownProfile = profile.email===p.email;
               const accessAction = active ? 'Desativar acesso' : 'Reativar acesso';
               return <tr key={p.email}>
-                <td><div className="profile-name"><strong>{p.name}</strong>{!active&&<Badge label="Inativo" tone="gray"/>}</div></td><td>{p.email}</td><td>{roleLabel[p.role]}</td>
+                <td><div className="profile-name"><strong>{p.name}</strong>{!active&&<Badge label="Inativo" tone="gray"/>}</div></td><td>{p.email}</td><td>{ACCESS_LEVELS[p.role].label}</td>
                 <RowActions label={`Ações de ${p.name}`}>
                   <button type="button" onClick={()=>setOperation({kind:'profile',id:p.email})}>Editar perfil</button>
                   {!state.demo&&<button type="button" onClick={()=>setOperation({kind:'resetPassword',id:p.email})}>Redefinir senha</button>}
@@ -743,13 +803,10 @@ export default function Workspace() {
           <section className="panel profile-levels" aria-labelledby="profile-levels-title">
             <div className="panel-heading"><div>
               <h2 id="profile-levels-title">Níveis de acesso</h2>
-              <p>Na ordem abaixo, cada nível tem as restrições do nível anterior e perde acesso a mais um recurso ou área.</p>
+              <p>Leia a descrição dos níveis de acesso para entender o que eles concedem</p>
             </div></div>
             <ul className="panel-body" role="list">
-              <li>Nível 4 - Todos os recursos, para administradores</li>
-              <li>Nível 3 - Menos perfis de acesso, para gerenciadores</li>
-              <li>Nível 2 - Menos administração, para auxiliares</li>
-              <li>Nível 1 - Sem acesso aos relatórios, para terceiros</li>
+              {Object.values(ACCESS_LEVELS).map(({label,description})=><li key={label}><strong>{label}:</strong> {description}</li>)}
             </ul>
           </section>
         </>}
@@ -766,25 +823,27 @@ export default function Workspace() {
                 onChange={e=>setHistoryFilter('date',e.target.value)}/></FilterField>
               <FilterField icon={Tags}><input type="search" aria-label="Tipo" placeholder="Buscar tipo" value={historyFilters.category}
                 onChange={e=>setHistoryFilter('category',e.target.value)}/></FilterField>
-              {canDeletePermanently&&<button type="button" className="button danger" disabled={!filteredHistory.length}
+              {canClearHistory&&<button type="button" className="button danger" disabled={!filteredHistory.length}
                 onClick={()=>setOperation({kind:'clearHistory',historyIds:filteredHistory.map(record=>record.id)})}>
                 <Trash2 size={15} aria-hidden="true"/> Limpar histórico
               </button>}
             </div>
           </div>
           <PaginatedTable key={JSON.stringify(historyFilters)} label="histórico"
-            columns={['Data e hora','Responsável','Tipo','Alteração',...(canDeletePermanently?['Ações']:[])]}
+            columns={['Data e hora','Responsável','Tipo','Alteração',...(canClearHistory?['Ações']:[])]}
             items={filteredHistory} newestFirst
             renderRow={record=><tr key={record.id}>
               <td>{timeLabel(record.date)}</td><td><strong>{record.author}</strong></td><td>{record.category}</td><td>{record.detail}</td>
-              {canDeletePermanently&&<RowActions label={`Ações do registro de ${record.author} em ${timeLabel(record.date)}`}>
+              {canClearHistory&&<RowActions label={`Ações do registro de ${record.author} em ${timeLabel(record.date)}`}>
                 <button type="button" className="danger" onClick={()=>setOperation({kind:'clearHistory',historyIds:[record.id]})}>Excluir histórico</button>
               </RowActions>}
             </tr>}/>
         </section>}
       </main>
     </div>
-    {notification}
-    {operation && <OperationForm operation={operation} profile={profile} data={data} month={month} demo={state.demo} onClose={()=>setOperation(null)} onSave={send}/>}
+    {!operation&&notification}
+    {operation && <OperationForm operation={operation} profile={profile} data={data} month={month} demo={state.demo}
+      onClose={()=>setOperation(null)} onSave={send} notification={notification}
+      onError={description=>setToast({type:'error',title:'Confira os dados',description})}/>}
   </div>;
 }

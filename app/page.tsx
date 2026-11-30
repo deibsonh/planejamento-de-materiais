@@ -1,2 +1,4 @@
-import Workspace from './workspace';
-export default function Page() { return <Workspace/>; }
+import { redirect } from 'next/navigation';
+import { overviewPath } from './workspace-routes';
+
+export default function Page() { redirect(overviewPath); }

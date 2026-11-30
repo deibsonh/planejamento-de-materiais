@@ -5,28 +5,40 @@ import type { Report } from './reports';
 
 const pageWidth = 841.89;
 const pageHeight = 595.28;
-const margin = 28;
+const pointsPerMm = 72 / 25.4;
+const margin = 8 * pointsPerMm;
 const tableWidth = pageWidth - 2 * margin;
-const rowPadding = 5;
+const rowPadding = 4;
 const cellPadding = 8;
 const lineHeight = 14;
 
 const colors = {
   accent: '#ab0d19', ink: '#25262b', muted: '#565962', white: '#ffffff',
-  stripe: '#f4f5f7', line: '#d9dbe0'
+  header: '#50545a', headerLine: '#787c82', stripe: '#f4f5f6', line: '#dcdde0',
+  holiday: '#fbecef', holidayInk: '#861d2a'
 };
 
-type TextStyle = { size: number; color: string; bold?: boolean; align?: 'left' | 'right' };
+const statusColors = new Map([
+  ['Entregue', { fill: '#e7f3eb', ink: '#24553a' }],
+  ['Parcial', { fill: '#eaf0f8', ink: '#294e77' }],
+  ['Pendente', { fill: '#f9f0dc', ink: '#674a19' }],
+  ['Atrasado', { fill: colors.holiday, ink: colors.holidayInk }],
+  ['Cancelado', { fill: '#e6e8eb', ink: '#41454c' }]
+]);
+
+type TextStyle = { size: number; color: string; bold?: boolean; align?: 'left' | 'center' | 'right' };
 type Painter = {
   rect: (x: number, y: number, width: number, height: number, fill: string) => void;
   text: (value: string, x: number, y: number, style: TextStyle) => void;
 };
 type TableRow = {cells: string[][]; lineCount: number; stripe: boolean; holiday: boolean};
 
-const titleStyle: TextStyle = { size: 23, color: colors.ink, bold: true };
-const subtitleStyle: TextStyle = { size: 11, color: colors.muted };
-const headerStyle: TextStyle = { size: 10, color: colors.white, bold: true };
+const titleStyle: TextStyle = { size: 17, color: colors.ink, bold: true };
+const subtitleStyle: TextStyle = { size: 9, color: colors.muted };
+const headerStyle: TextStyle = { size: 8, color: colors.white, bold: true };
 const cellStyle: TextStyle = { size: 10, color: colors.ink };
+const titleLineHeight = 20;
+const headingLineHeight = 11;
 
 function printable(value: string | number) {
   return (typeof value === 'number' ? fmt(value) : value)
@@ -43,9 +55,10 @@ function setFont(doc: jsPDF, style: TextStyle) {
 function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
   const data = report.rows.map(row => row.map(printable));
   setFont(doc, headerStyle);
-  const labelWidths = report.columns.map(column => doc.getTextWidth(column.label));
-  const headingMinimums = report.columns.map(column =>
-    Math.max(...column.label.split(/\s+/).map(word => doc.getTextWidth(word)))
+  const labels = report.columns.map(column => column.label.toLocaleUpperCase('pt-BR'));
+  const labelWidths = labels.map(label => doc.getTextWidth(label));
+  const headingMinimums = labels.map(label =>
+    Math.max(...label.split(/\s+/).map(word => doc.getTextWidth(word)))
   );
   setFont(doc, cellStyle);
   const widths = report.columns.map((column, index) => {
@@ -82,12 +95,13 @@ function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
   const title: string[] = doc.splitTextToSize(printable(report.title), tableWidth);
   setFont(doc, subtitleStyle);
   const subtitle: string[] = doc.splitTextToSize(printable(report.subtitle), tableWidth);
-  const subtitleY = margin + 51 + (title.length - 1) * 27;
-  const headerTop = subtitleY + (subtitle.length - 1) * lineHeight + 17;
+  const subtitleY = 18 * pointsPerMm + (title.length - 1) * titleLineHeight;
+  const headerTop = subtitleY + (subtitle.length - 1) * lineHeight + 3 * pointsPerMm;
 
   setFont(doc, headerStyle);
-  const headings: string[][] = columns.map(column => doc.splitTextToSize(column.label, column.width - 2 * cellPadding));
-  const bodyTop = headerTop + 2 * rowPadding + Math.max(1, ...headings.map(lines => lines.length)) * lineHeight;
+  const headings: string[][] = columns.map((column, index) => doc.splitTextToSize(labels[index], column.width - 2 * cellPadding));
+  const headingLines = Math.max(1, ...headings.map(lines => lines.length));
+  const bodyTop = headerTop + Math.max(11 * pointsPerMm, 2 * rowPadding + headingLines * headingLineHeight);
   const bottom = heightLimit - margin - lineHeight;
   const pageCapacity = Math.max(1, Math.floor((bottom - bodyTop - 2 * rowPadding) / lineHeight));
   const pages: TableRow[][] = [[]];
@@ -96,7 +110,7 @@ function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
   setFont(doc, cellStyle);
   data.forEach((row, index) => {
     const holiday = report.holidayDates?.has(String(report.rows[index][0])) ?? false;
-    const stripe = index % 2 === (report.holidayDates ? 1 : 0);
+    const stripe = index % 2 === 1;
     const cells: string[][] = columns.map((column, columnIndex) =>
       doc.splitTextToSize(row[columnIndex] ?? '', column.width - 2 * cellPadding)
     );
@@ -119,37 +133,54 @@ function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
 }
 
 function drawPage(painter: Painter, layout: ReturnType<typeof reportLayout>, pageIndex: number) {
-  painter.rect(margin, margin, 34, 3, colors.accent);
-  layout.title.forEach((line, index) => painter.text(line, margin, margin + 30 + index * 27, titleStyle));
+  painter.rect(margin, 6.5 * pointsPerMm, 12 * pointsPerMm, 0.85 * pointsPerMm, colors.accent);
+  layout.title.forEach((line, index) => painter.text(line, margin, 13.5 * pointsPerMm + index * titleLineHeight, titleStyle));
   layout.subtitle.forEach((line, index) =>
     painter.text(line, margin, layout.subtitleY + index * lineHeight, subtitleStyle)
   );
 
-  function drawCells(cells: string[][], y: number, style: TextStyle) {
+  function drawCells(cells: string[][], y: number, lineCount: number, style: TextStyle, body = false) {
     cells.forEach((lines, columnIndex) => {
       const column = layout.columns[columnIndex];
       const x = column.numeric ? column.x + column.width - cellPadding : column.x + cellPadding;
       const align = column.numeric ? 'right' : 'left';
-      lines.forEach((line, index) => painter.text(line, x, y + rowPadding + style.size + index * lineHeight, {...style, align}));
+      const offset = (lineCount - lines.length) * lineHeight / 2;
+      const status = body && column.label === 'Situação' && statusColors.get(lines.join(''));
+      if (status) painter.rect(column.x + 4, y + offset + 3, column.width - 8, lineHeight + 2, status.fill);
+      const cellText = status ? { ...style, color: status.ink, bold: true } : style;
+      lines.forEach((line, index) => painter.text(line, x, y + offset + rowPadding + style.size + index * lineHeight, {...cellText, align}));
     });
   }
 
-  painter.rect(margin, layout.headerTop, tableWidth, layout.bodyTop - layout.headerTop, colors.accent);
-  drawCells(layout.headings, layout.headerTop, headerStyle);
+  const headerHeight = layout.bodyTop - layout.headerTop;
+  painter.rect(margin, layout.headerTop, tableWidth, headerHeight, colors.header);
+  layout.headings.forEach((lines, index) => {
+    const column = layout.columns[index];
+    const x = column.x + column.width / 2;
+    const baseline = layout.headerTop + headerHeight / 2 + pointsPerMm - (lines.length - 1) * headingLineHeight / 2;
+    lines.forEach((line, lineIndex) => painter.text(line, x, baseline + lineIndex * headingLineHeight,
+      { ...headerStyle, align: 'center' }));
+  });
+  layout.columns.slice(1).forEach(column => painter.rect(column.x, layout.headerTop, 0.5, headerHeight, colors.headerLine));
 
   let y = layout.bodyTop;
   const rows = layout.pages[pageIndex];
   if (!rows.length) {
     painter.rect(margin, y, tableWidth, 2 * lineHeight, colors.stripe);
     painter.text('Nenhum registro no período selecionado.', margin + cellPadding, y + 18, subtitleStyle);
+    y += 2 * lineHeight;
   }
   for (const row of rows) {
     const height = row.lineCount * lineHeight + 2 * rowPadding;
-    if (row.holiday || row.stripe) painter.rect(margin, y, tableWidth, height, row.holiday ? colors.accent : colors.stripe);
-    drawCells(row.cells, y, row.holiday ? {...cellStyle, color: colors.white} : cellStyle);
+    if (row.holiday || row.stripe) painter.rect(margin, y, tableWidth, height, row.holiday ? colors.holiday : colors.stripe);
+    if (row.holiday) painter.rect(margin, y, 2.5, height, colors.accent);
+    drawCells(row.cells, y, row.lineCount, row.holiday ? {...cellStyle, color: colors.holidayInk} : cellStyle, true);
     y += height;
     painter.rect(margin, y - 0.5, tableWidth, 0.5, colors.line);
   }
+  const borders = [...layout.columns.map(column => column.x), margin + tableWidth - 0.5];
+  for (const x of borders) painter.rect(x, layout.bodyTop, 0.5, y - layout.bodyTop, colors.line);
+  painter.rect(margin, y - 0.5, tableWidth, 0.5, colors.line);
 
   if (layout.pages.length > 1) {
     painter.text(`Página ${pageIndex + 1} de ${layout.pages.length}`, pageWidth - margin, layout.height - margin,
@@ -179,12 +210,12 @@ export function createReportPdf(report: Report): ArrayBuffer {
   return doc.output('arraybuffer');
 }
 
-function xmlText(value: string) {
+export function xmlText(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
 export async function createReportPng(report: Report): Promise<ArrayBuffer> {
-  const layout = reportLayout(report, reportDocument(), 2 * pageHeight);
+  const layout = reportLayout(report, reportDocument());
   const across = Math.ceil(Math.sqrt(layout.pages.length / 3));
   const width = across * pageWidth;
   const height = Math.ceil(layout.pages.length / across) * layout.height;
@@ -197,7 +228,8 @@ export async function createReportPng(report: Report): Promise<ArrayBuffer> {
   const painter: Painter = {
     rect: (x, y, w, h, fill) => { parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`); },
     text: (value, x, y, style) => {
-      parts.push(`<text x="${x}" y="${y}" fill="${style.color}" font-size="${style.size}" font-weight="${style.bold ? 700 : 400}" text-anchor="${style.align === 'right' ? 'end' : 'start'}">${xmlText(value)}</text>`);
+      const anchor = style.align === 'center' ? 'middle' : style.align === 'right' ? 'end' : 'start';
+      parts.push(`<text x="${x}" y="${y}" fill="${style.color}" font-size="${style.size}" font-weight="${style.bold ? 700 : 400}" text-anchor="${anchor}">${xmlText(value)}</text>`);
     }
   };
   layout.pages.forEach((_, pageIndex) => {

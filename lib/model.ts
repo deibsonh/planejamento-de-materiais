@@ -1,6 +1,17 @@
 export type Scope = { supplier: string; material: string };
-export const PROFILE_ROLES = ['admin','manager','internal','operator','partner'] as const;
-export type ProfileRole = typeof PROFILE_ROLES[number];
+export const ACCESS_LEVELS = {
+  admin:{label:'Nível 6 - Acesso completo',description:'Acesso a todas as áreas, recursos e funcionalidades, incluindo a gestão dos níveis e perfis de acesso.'},
+  manager:{label:'Nível 5 - Gestão administrativa',description:'Acesso a todas as áreas, exceto à gestão de perfis de acesso.'},
+  internal:{label:'Nível 4 - Gestão do planejamento',description:'Acesso ao painel, à programação, às entregas, aos recebimentos e aos relatórios de planejamento. As áreas administrativas são restritas.'},
+  operator:{label:'Nível 3 - Sem relatórios',description:'Acesso ao painel, à programação, às entregas e aos recebimentos. A administração e os relatórios de planejamento são restritos.'},
+  receiving:{label:'Nível 2 - Gestão de recebimentos',description:'Acesso a todos os recursos de recebimento, incluindo registro, aprovação, reprovação e consulta de baixas.'},
+  delivery:{label:'Nível 2 - Gestão de entregas',description:'Acesso a todos os recursos de gestão de entregas, incluindo registro, edição, acompanhamento e exclusão.'},
+  planning:{label:'Nível 2 - Gestão da programação',description:'Acesso a todos os recursos de programação, incluindo criação, edição, cancelamento e acompanhamento de saldos.'},
+  partner:{label:'Nível 1 - Gestão de terceiros',description:'Gerenciamento de entregas para as combinações de fornecedor e material autorizadas no perfil.'}
+} as const;
+const specialistSections = {receiving:'Recebidos',delivery:'Entregas',planning:'Programação'} as const;
+export type ProfileRole = keyof typeof ACCESS_LEVELS;
+export const PROFILE_ROLES = Object.keys(ACCESS_LEVELS) as ProfileRole[];
 export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active?: boolean };
 export const MATERIAL_TYPES = [
   'Cimento','Pedra','Areia','Aditivo','Sílica','Coque','CA-50','CA-60',
@@ -10,7 +21,30 @@ export type MaterialType = typeof MATERIAL_TYPES[number];
 export type Material = { id: string; name: string; unit: string; type?: MaterialType };
 export type SupplierDetails = { code: string; responsible: string; email: string; contact: string };
 export type Entry = Scope & { id: string; date: string; quantity: number; canceled?: boolean; closed?: boolean };
-export type Shipment = Scope & { id: string; date: string; arrival: string; quantity: number; unit: string; nf: string; freight?: string; notes?: string; author: string; converted?: number; rejected?: boolean; registeredAt?: string };
+export type Shipment = Scope & { id: string; date: string; arrival: string; quantity: number; unit: string; nf: string; freight?: string; notes?: string; author: string; converted?: number; entry?: string; rejected?: boolean; registeredAt?: string };
+type PlanningInvoice = Pick<Shipment,'id'|'quantity'|'unit'|'nf'|'freight'|'notes'> & {
+  entry:string; date:string; allocatedQuantity?:number;
+};
+export function planningInvoices(shipments: Shipment[], receipts: Receipt[]): PlanningInvoice[] {
+  const allocationsByShipment = new Map<string,Map<string,number>>();
+  for (const receipt of receipts) {
+    if (!receipt.shipment) continue;
+    const allocations = allocationsByShipment.get(receipt.shipment) ?? new Map<string,number>();
+    for (const {entry,quantity} of receipt.allocations) {
+      if (quantity>0) allocations.set(entry,(allocations.get(entry) ?? 0)+quantity);
+    }
+    allocationsByShipment.set(receipt.shipment,allocations);
+  }
+  return shipments.flatMap(({id,entry,rejected,quantity,unit,nf,freight,notes,arrival,date})=>{
+    if (rejected) return [];
+    const allocations = allocationsByShipment.get(id);
+    const entries = new Set(allocations?.keys());
+    if (entry) entries.add(entry);
+    return Array.from(entries,entry=>({
+      id,entry,quantity,unit,nf,freight,notes,date:arrival || date,allocatedQuantity:allocations?.get(entry)
+    }));
+  });
+}
 export function deliveryDate(shipment:Shipment) {
   return shipment.arrival || shipment.date;
 }
@@ -31,6 +65,9 @@ export type HistoryRecord = {
 export type Data = {
   materials: Material[]; suppliers: string[]; entries: Entry[]; shipments: Shipment[]; receipts: Receipt[];
   conversions: Conversion[]; profiles: Profile[]; calendars: Record<string,Calendar>; publications: Publication[];
+  bootstrapAccount?: Pick<Profile,'email'|'name'>;
+  receivedByEntry?: Record<string,number>;
+  planningInvoices?: PlanningInvoice[];
   holidays?: Holiday[];
   pdfMaterialGroups?: PdfMaterialGroup[];
   supplierDetails?: Record<string,SupplierDetails>;
@@ -83,6 +120,7 @@ export function catalogUnit(unit: string) {
 }
 
 export function received(data: Data, id: string) {
+  if (data.receivedByEntry) return Object.hasOwn(data.receivedByEntry,id) ? round(data.receivedByEntry[id]) : 0;
   return round(data.receipts.flatMap(r => r.allocations).filter(a => a.entry === id).reduce((sum, a) => sum + a.quantity, 0));
 }
 export function round(value: number) { return Math.round((value + Number.EPSILON) * 1000) / 1000; }
@@ -99,8 +137,8 @@ export function planningBalance(entry: Entry, actual: number) {
 export function planningStatus(entry: Entry, actual: number, today: string): 'Cancelado'|'Entregue'|'Atrasado'|'Parcial'|'Pendente' {
   if (entry.canceled) return 'Cancelado';
   if (entry.closed || actual >= entry.quantity) return 'Entregue';
-  if (entry.date < today) return 'Atrasado';
-  return actual > 0 ? 'Parcial' : 'Pendente';
+  if (actual > 0) return 'Parcial';
+  return entry.date < today ? 'Atrasado' : 'Pendente';
 }
 
 export function isProfileActive(profile: Pick<Profile,'active'>) {
@@ -117,11 +155,22 @@ export function canManageProfiles(profile: ProfileIdentity) {
 export function hasAdministrationAccess(profile: ProfileIdentity) {
   return canManageProfiles(profile) || profile?.role === 'manager';
 }
+export function canEditReceipts(profile: ProfileIdentity) {
+  return hasAdministrationAccess(profile) || profile?.role === 'receiving';
+}
 export function hasPdfAccess(profile: ProfileIdentity) {
   return hasAdministrationAccess(profile) || profile?.role === 'internal';
 }
 export function hasOperationalAccess(profile: ProfileIdentity) {
-  return hasPdfAccess(profile) || profile?.role === 'operator';
+  return Boolean(profile && profile.role !== 'partner');
+}
+export function specialistSection(profile: ProfileIdentity) {
+  return profile && Object.hasOwn(specialistSections,profile.role)
+    ? specialistSections[profile.role as keyof typeof specialistSections] : undefined;
+}
+export function canManageOperation(profile: ProfileIdentity, section: typeof specialistSections[keyof typeof specialistSections]) {
+  const assigned = specialistSection(profile);
+  return assigned ? assigned===section : hasOperationalAccess(profile);
 }
 export function allowed(profile: Profile, item: Scope) {
   return hasOperationalAccess(profile) || profile.scopes.some(s => s.material === item.material && s.supplier === item.supplier);
