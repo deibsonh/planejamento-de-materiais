@@ -1,5 +1,5 @@
-import { getCurrentPublication, getPdfMaterials, hasPdfAccess, type Publication } from '@/lib/model';
-import { createMonthlyCsv, createMonthlyPng, createPdf } from '@/lib/pdf';
+import { getMonthlySchedule, getPdfMaterials, hasPdfAccess } from '@/lib/model';
+import { createMonthlyCsv, createMonthlyPdf, createMonthlyPng } from '@/lib/pdf';
 import { createReportPdf, createReportPng } from '@/lib/report-render';
 import { buildReport, createReportCsv, reportAttachment, REPORTS, type ReportType } from '@/lib/reports';
 import { identify, load } from '@/lib/server';
@@ -29,24 +29,17 @@ export async function GET(request: Request) {
 
     const reportType = type as ReportType;
     const groupId = params.get('group');
-    const version = params.get('version');
-    if (groupId && version) return new Response('Selecione um grupo ou uma versão.', {status: 400});
     const group = groupId ? getPdfMaterials(data, groupId) : undefined;
     if (groupId && !group) return new Response('Grupo de materiais indisponível.', {status: 404});
-    let publication: Publication | undefined;
-    if (reportType === 'mensal') {
-      publication = version ? data.publications.find(item => item.month === month && item.id === version) :
-        getCurrentPublication(data, month, groupId ?? undefined);
-      if (!publication) return new Response('Grupo ou versão da programação indisponível.', {status: 404});
-    }
 
     let body: string | ArrayBuffer;
-    if (publication) {
-      if (format === 'pdf') body = createPdf(publication);
-      else if (format === 'png') body = await createMonthlyPng(publication);
-      else body = createMonthlyCsv(publication);
+    if (reportType === 'mensal') {
+      const schedule = getMonthlySchedule(data, month, group);
+      if (format === 'pdf') body = createMonthlyPdf(schedule);
+      else if (format === 'png') body = await createMonthlyPng(schedule);
+      else body = createMonthlyCsv(schedule);
     } else {
-      const report = buildReport(reportType, data, month, undefined, group);
+      const report = buildReport(reportType, data, month, group);
       if (format === 'pdf') body = createReportPdf(report);
       else if (format === 'png') body = await createReportPng(report);
       else body = createReportCsv(report);
@@ -54,7 +47,7 @@ export async function GET(request: Request) {
 
     return new Response(body, {headers: {
       'Content-Type': contentTypes[format],
-      'Content-Disposition': reportAttachment(reportType,month,format,publication?.groupName ?? group?.groupName),
+      'Content-Disposition': reportAttachment(reportType,month,format,group?.groupName),
       'Cache-Control': 'no-store'
     }});
   } catch (error) {

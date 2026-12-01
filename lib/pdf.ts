@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
-import { MONTHLY_CALENDAR_TITLE, serializeReportCsv } from './reports';
+import { REPORTS, serializeReportCsv } from './reports';
 import { xmlText } from './report-render';
-import { calendarDays, dateLabel, fmt, monthLabel, type Publication } from './model';
+import { calendarDays, dateLabel, fmt, monthLabel, type MonthlySchedule } from './model';
 
 function abbreviate(doc: jsPDF, text: string, width: number) {
   if (doc.getTextWidth(text) <= width) return text;
@@ -11,12 +11,11 @@ function abbreviate(doc: jsPDF, text: string, width: number) {
   return characters.join('').trimEnd() + '.';
 }
 
-function monthlyCalendar(publication: Publication) {
-  const { month, calendar, entries, materials, groupName } = publication;
-  const title = MONTHLY_CALENDAR_TITLE;
+function monthlyCalendar({month, holidays: holidayDates, entries, materials, groupName}: MonthlySchedule) {
+  const title = REPORTS.mensal.title;
   const subtitle = [monthLabel(month), groupName].filter(Boolean).join(' · ');
   const days = calendarDays(month);
-  const holidays = new Set(calendar.holidays);
+  const holidays = new Set(holidayDates);
   const holidayLabels = days.filter(day => holidays.has(day.iso)).map(day =>
     day.iso.slice(8) + '/' + day.iso.slice(5, 7) + ' - ' + day.label.slice(0, 3)
   );
@@ -41,10 +40,8 @@ function monthlyCalendar(publication: Publication) {
   return { title, subtitle, days, holidays, holidayLabels, columns, headings, totalLabels, values };
 }
 
-export function createMonthlyCsv(publication: Publication) {
-  const { title, subtitle, days, holidays, columns, values } = monthlyCalendar({
-    ...publication, entries: publication.entries.filter(entry => !entry.canceled)
-  });
+export function createMonthlyCsv(schedule: MonthlySchedule) {
+  const { title, subtitle, days, holidays, columns, values } = monthlyCalendar(schedule);
   const scheduled = days.flatMap((day, dayIndex) => columns.flatMap((material, columnIndex) =>
     values[dayIndex][columnIndex].map(([supplier, quantity]) => [
       dateLabel(day.iso), day.label, material.id, material.name.toUpperCase(), quantity,
@@ -170,8 +167,8 @@ function drawCalendar(calendar: ReturnType<typeof monthlyCalendar>, doc: jsPDF, 
   });
 }
 
-export function createPdf(publication: Publication) {
-  const calendar = monthlyCalendar(publication);
+export function createMonthlyPdf(schedule: MonthlySchedule) {
+  const calendar = monthlyCalendar(schedule);
   const doc = calendarDocument();
   doc.setProperties({ title: calendar.title });
   drawCalendar(calendar, doc, {
@@ -190,7 +187,7 @@ export function createPdf(publication: Publication) {
   return doc.output('arraybuffer');
 }
 
-export async function createMonthlyPng(publication: Publication) {
+export async function createMonthlyPng(schedule: MonthlySchedule) {
   const doc = calendarDocument();
   const width = doc.internal.pageSize.getWidth();
   const height = doc.internal.pageSize.getHeight();
@@ -199,7 +196,7 @@ export async function createMonthlyPng(publication: Publication) {
     '<rect width="100%" height="100%" fill="#ffffff"/>',
     '<g font-family="Arial, Liberation Sans, sans-serif" xml:space="preserve">'
   ];
-  drawCalendar(monthlyCalendar(publication), doc, {
+  drawCalendar(monthlyCalendar(schedule), doc, {
     rect(x, y, w, h, color, radius = 0) {
       parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}" rx="${radius}"/>`);
     },

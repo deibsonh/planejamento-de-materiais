@@ -1,4 +1,4 @@
-import { calendarDays, currentPlanningDay, dateLabel, monthLabel, planningBalance, planningStatus, round, type Data, type Entry, type MaterialGroupSelection, type Publication } from './model';
+import { currentPlanningDay, dateLabel, monthLabel, planningBalance, planningStatus, round, type Data, type Entry, type MaterialGroupSelection } from './model';
 
 export const REPORTS = {
   mensal: {
@@ -15,26 +15,22 @@ export const REPORTS = {
   }
 } as const;
 
-export const MONTHLY_CALENDAR_TITLE = 'Calendário da Programação Mensal';
-
 export type ReportType = keyof typeof REPORTS;
 export function reportAttachment(type: ReportType, month: string, format: string, groupName?: string) {
   const group = groupName?.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/[. ]+$/u, '');
   const suffix = group ? ` - ${group}` : '';
-  const title = type === 'mensal' ? MONTHLY_CALENDAR_TITLE : REPORTS[type].title;
-  const filename = `${month.replace('-', '.')} - ${title}${suffix}.${format}`;
+  const filename = `${month.replace('-', '.')} - ${REPORTS[type].title}${suffix}.${format}`;
   const fallback = filename.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\x20-\x7e]/g, '_');
   const encodedFilename = encodeURIComponent(filename.toWellFormed()).replace(/['()*]/g, char=>`%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodedFilename}`;
 }
-export type ReportCell = string | number;
+type ReportCell = string | number;
 export type Report = {
   title: string;
   subtitle: string;
   columns: {label: string; numeric?: boolean}[];
   rows: ReportCell[][];
   materialPageBreaks?: Set<number>;
-  holidayDates?: Set<string>;
 };
 
 const csvNumberFormatter = new Intl.NumberFormat('pt-BR', {
@@ -54,47 +50,6 @@ function quantitiesByEntry(receipts: Data['receipts']) {
     }
   }
   return quantities;
-}
-
-function monthlyReport(publication: Publication): Report {
-  const {month, entries, materials, calendar, groupName} = publication;
-  const catalog = new Map(materials.map(material => [material.id, material]));
-  const holidays = new Set(calendar.holidays);
-  const dailyTotals = new Map<string, Entry>();
-  for (const entry of entries) {
-    if (entry.canceled || !entry.date.startsWith(month + '-') || !catalog.has(entry.material)) continue;
-    const key = JSON.stringify([entry.date, entry.material, entry.supplier]);
-    const total = dailyTotals.get(key);
-    if (total) total.quantity += entry.quantity;
-    else dailyTotals.set(key, {...entry});
-  }
-  const scheduled = new Map<string, Entry[]>();
-  for (const entry of [...dailyTotals.values()].sort(orderEntries)) {
-    const day = scheduled.get(entry.date) ?? [];
-    day.push(entry);
-    scheduled.set(entry.date, day);
-  }
-
-  const rows = calendarDays(month).flatMap(({iso, label}): ReportCell[][] => {
-    const holiday = holidays.has(iso);
-    const dayLabel = holiday ? label + ' (feriado)' : label;
-    const dayEntries = scheduled.get(iso);
-    if (!dayEntries) return holiday ? [[dateLabel(iso), dayLabel, '', '', '', '', '']] : [];
-    return dayEntries.map(entry => {
-      const material = catalog.get(entry.material)!;
-      return [dateLabel(iso), dayLabel, material.id, material.name, entry.supplier, material.unit, round(entry.quantity)];
-    });
-  });
-  return {
-    title: REPORTS.mensal.title,
-    holidayDates: new Set(calendar.holidays.map(date=>dateLabel(date))),
-    subtitle: [monthLabel(month), groupName].filter(Boolean).join(' · '),
-    columns: [
-      {label: 'Data'}, {label: 'Dia da semana'}, {label: 'Código'}, {label: 'Material'}, {label: 'Fornecedor'},
-      {label: 'Unidade'}, {label: 'Programado', numeric: true}
-    ],
-    rows
-  };
 }
 
 function materialsReport(data: Data, month: string, entries: Entry[], quantities: Map<string, number>): Report {
@@ -163,15 +118,9 @@ function orderGroupRows(report: Report, materials: Data['materials'], pageSize: 
     previousBatch = batch;
   });
   report.materialPageBreaks = breaks;
-  return report;
 }
 
-export function buildReport(type: ReportType, data: Data, month: string, publication?: Publication, group?: MaterialGroupSelection): Report {
-  if (type === 'mensal') {
-    if (!publication) throw new Error('Selecione um grupo de materiais ou uma versão da programação');
-    const report = monthlyReport(publication);
-    return publication.materialsPerPage ? orderGroupRows(report,publication.materials,publication.materialsPerPage) : report;
-  }
+export function buildReport(type: Exclude<ReportType, 'mensal'>, data: Data, month: string, group?: MaterialGroupSelection): Report {
   const materialIds = group && new Set(group.materials.map(material => material.id));
   const entries = data.entries.filter(entry => entry.date.startsWith(month + '-') && (!materialIds || materialIds.has(entry.material)));
   const quantities = quantitiesByEntry(data.receipts);

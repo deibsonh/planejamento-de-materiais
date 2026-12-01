@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { accountInput } from '@/lib/account-input';
-import { adminEmail, hasPassword, issueSession, loginCredential, makeCredential, verifyAdmin, verifyPassword } from '@/lib/passwords';
+import { adminEmail, bootstrapCredentialKey, hasPassword, issueSession, loginCredential, makeCredential, verifyAdmin, verifyPassword } from '@/lib/passwords';
 import { countLoginAttempt, demo, identify, isBootstrapAdmin, load, mutate, sameOrigin, UserError } from '@/lib/server';
 
 export async function POST(request:Request) {
@@ -19,8 +19,7 @@ export async function POST(request:Request) {
     if (!profile) return NextResponse.json({error:'Acesse sua conta para continuar'},{status:403});
     const bootstrap = isBootstrapAdmin(profile.email) || data.bootstrapAccount?.email===profile.email;
     const credentialEmail = bootstrap && !demo ? adminEmail() : profile.email;
-    const stored = credentials[credentialEmail];
-    const previous = loginCredential(credentialEmail,credentials,Boolean(data.bootstrapAccount));
+    const previous = loginCredential(credentialEmail,credentials);
     let next = previous;
     if (!demo) {
       if (!hasPassword(input.currentPassword)) throw new UserError('Informe a senha atual');
@@ -29,7 +28,7 @@ export async function POST(request:Request) {
         : bootstrap && verifyAdmin(input.currentPassword);
       if (!valid) throw new UserError('Senha atual incorreta');
       if (hasPassword(input.password) && input.password!==input.confirmation) throw new UserError('As senhas não coincidem');
-      if (hasPassword(input.password) || (!previous && (email!==profile.email || stored))) {
+      if (hasPassword(input.password) || (!previous && email!==profile.email)) {
         next = await makeCredential(hasPassword(input.password) ? input.password : input.currentPassword,false);
       } else if (previous && email!==profile.email) {
         next = {...previous,version:randomUUID()};
@@ -37,7 +36,7 @@ export async function POST(request:Request) {
     }
     const nextCredentialEmail = bootstrap ? credentialEmail : email;
     await mutate((workspace,actor,current)=>{
-      if (actor.email!==profile.email || (!demo && current[credentialEmail]?.version!==stored?.version)) {
+      if (actor.email!==profile.email || (!demo && loginCredential(credentialEmail,current)?.version!==previous?.version)) {
         throw new UserError('A sessão mudou — entre novamente');
       }
       if ((!bootstrap && (isBootstrapAdmin(email) || workspace.bootstrapAccount?.email===email)) ||
@@ -52,8 +51,12 @@ export async function POST(request:Request) {
         Object.assign(target,{name,email});
       }
       if (!demo && next && next!==previous) {
-        delete current[credentialEmail];
-        current[nextCredentialEmail] = next;
+        if (bootstrap) {
+          current[bootstrapCredentialKey] = next;
+        } else {
+          delete current[credentialEmail];
+          current[nextCredentialEmail] = next;
+        }
       }
       workspace.history.unshift({id:randomUUID(),category:'Perfis de acesso',date:new Date().toISOString(),
         author:name,email,detail:'Atualizou os dados da própria conta'});

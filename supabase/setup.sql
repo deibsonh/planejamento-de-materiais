@@ -1,12 +1,28 @@
 create table if not exists public.planning_workspace (
   id integer primary key check (id = 1),
-  payload jsonb,
+  payload jsonb not null,
   version bigint not null default 0
 );
 alter table public.planning_workspace enable row level security;
 revoke all on public.planning_workspace from public, anon, authenticated;
 grant select, insert, update on public.planning_workspace to service_role;
-insert into public.planning_workspace (id) values (1) on conflict do nothing;
+insert into public.planning_workspace (id, payload) values (1, '{
+  "materials": [],
+  "suppliers": [],
+  "entries": [],
+  "shipments": [],
+  "receipts": [],
+  "conversions": [],
+  "profiles": [],
+  "holidays": [],
+  "pdfMaterialGroups": [],
+  "supplierDetails": {},
+  "history": [],
+  "credentials": {}
+}'::jsonb)
+on conflict (id) do update set payload = excluded.payload
+where planning_workspace.payload is null;
+alter table public.planning_workspace alter column payload set not null;
 
 create table if not exists public.planning_login_attempts (
   email text primary key,

@@ -31,7 +31,7 @@ type Painter = {
   rect: (x: number, y: number, width: number, height: number, fill: string) => void;
   text: (value: string, x: number, y: number, style: TextStyle) => void;
 };
-type TableRow = {cells: string[][]; lineCount: number; stripe: boolean; holiday: boolean};
+type TableRow = {cells: string[][]; lineCount: number; stripe: boolean};
 
 const titleStyle: TextStyle = { size: 17, color: colors.ink, bold: true };
 const subtitleStyle: TextStyle = { size: 9, color: colors.muted };
@@ -52,7 +52,7 @@ function setFont(doc: jsPDF, style: TextStyle) {
   doc.setFont('helvetica', style.bold ? 'bold' : 'normal').setFontSize(style.size);
 }
 
-function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
+function reportLayout(report: Report, doc: jsPDF) {
   const data = report.rows.map(row => row.map(printable));
   setFont(doc, headerStyle);
   const labels = report.columns.map(column => column.label.toLocaleUpperCase('pt-BR'));
@@ -102,14 +102,13 @@ function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
   const headings: string[][] = columns.map((column, index) => doc.splitTextToSize(labels[index], column.width - 2 * cellPadding));
   const headingLines = Math.max(1, ...headings.map(lines => lines.length));
   const bodyTop = headerTop + Math.max(11 * pointsPerMm, 2 * rowPadding + headingLines * headingLineHeight);
-  const bottom = heightLimit - margin - lineHeight;
+  const bottom = pageHeight - margin - lineHeight;
   const pageCapacity = Math.max(1, Math.floor((bottom - bodyTop - 2 * rowPadding) / lineHeight));
   const pages: TableRow[][] = [[]];
   let tableY = bodyTop;
 
   setFont(doc, cellStyle);
   data.forEach((row, index) => {
-    const holiday = report.holidayDates?.has(String(report.rows[index][0])) ?? false;
     const stripe = index % 2 === 1;
     const cells: string[][] = columns.map((column, columnIndex) =>
       doc.splitTextToSize(row[columnIndex] ?? '', column.width - 2 * cellPadding)
@@ -123,12 +122,12 @@ function reportLayout(report: Report, doc: jsPDF, heightLimit = pageHeight) {
         pages.push([]);
         tableY = bodyTop;
       }
-      pages[pages.length - 1].push({cells: cells.map(lines => lines.slice(start, start + count)), lineCount: count, stripe, holiday});
+      pages[pages.length - 1].push({cells: cells.map(lines => lines.slice(start, start + count)), lineCount: count, stripe});
       tableY += height;
     }
   });
 
-  const height = pages.length > 1 ? heightLimit : Math.ceil(tableY + margin + (data.length ? 0 : 2 * lineHeight));
+  const height = pages.length > 1 ? pageHeight : Math.ceil(tableY + margin + (data.length ? 0 : 2 * lineHeight));
   return { columns, title, subtitle, subtitleY, headings, headerTop, bodyTop, pages, height };
 }
 
@@ -139,16 +138,16 @@ function drawPage(painter: Painter, layout: ReturnType<typeof reportLayout>, pag
     painter.text(line, margin, layout.subtitleY + index * lineHeight, subtitleStyle)
   );
 
-  function drawCells(cells: string[][], y: number, lineCount: number, style: TextStyle, body = false) {
+  function drawCells(cells: string[][], y: number, lineCount: number) {
     cells.forEach((lines, columnIndex) => {
       const column = layout.columns[columnIndex];
       const x = column.numeric ? column.x + column.width - cellPadding : column.x + cellPadding;
       const align = column.numeric ? 'right' : 'left';
       const offset = (lineCount - lines.length) * lineHeight / 2;
-      const status = body && column.label === 'Situação' && statusColors.get(lines.join(''));
+      const status = column.label === 'Situação' && statusColors.get(lines.join(''));
       if (status) painter.rect(column.x + 4, y + offset + 3, column.width - 8, lineHeight + 2, status.fill);
-      const cellText = status ? { ...style, color: status.ink, bold: true } : style;
-      lines.forEach((line, index) => painter.text(line, x, y + offset + rowPadding + style.size + index * lineHeight, {...cellText, align}));
+      const cellText = status ? { ...cellStyle, color: status.ink, bold: true } : cellStyle;
+      lines.forEach((line, index) => painter.text(line, x, y + offset + rowPadding + cellText.size + index * lineHeight, {...cellText, align}));
     });
   }
 
@@ -172,9 +171,8 @@ function drawPage(painter: Painter, layout: ReturnType<typeof reportLayout>, pag
   }
   for (const row of rows) {
     const height = row.lineCount * lineHeight + 2 * rowPadding;
-    if (row.holiday || row.stripe) painter.rect(margin, y, tableWidth, height, row.holiday ? colors.holiday : colors.stripe);
-    if (row.holiday) painter.rect(margin, y, 2.5, height, colors.accent);
-    drawCells(row.cells, y, row.lineCount, row.holiday ? {...cellStyle, color: colors.holidayInk} : cellStyle, true);
+    if (row.stripe) painter.rect(margin, y, tableWidth, height, colors.stripe);
+    drawCells(row.cells, y, row.lineCount);
     y += height;
     painter.rect(margin, y - 0.5, tableWidth, 0.5, colors.line);
   }
@@ -184,7 +182,7 @@ function drawPage(painter: Painter, layout: ReturnType<typeof reportLayout>, pag
 
   if (layout.pages.length > 1) {
     painter.text(`Página ${pageIndex + 1} de ${layout.pages.length}`, pageWidth - margin, layout.height - margin,
-      {...subtitleStyle, size: 9, align: 'right'});
+      {...subtitleStyle, align: 'right'});
   }
 }
 

@@ -5,19 +5,19 @@ import { Fragment, useEffect, useRef, useState, type ComponentProps, type FormEv
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { accountInput, accountWithPasswordInput } from '@/lib/account-input';
 import { materialFormInput, operationFormInputs, profileFormInput, validPlannedQuantity } from '@/lib/form-input';
-import { MAX_MATERIALS_PER_PAGE, planningInvoices } from '@/lib/model';
-import { ACCESS_LEVELS, allowed, calendarDays, catalogUnit, dateLabel, deliveryDate, getCalendar, fmt, getSupplierDetails, hasOperationalAccess, listHolidays, MATERIAL_TYPES, monthLabel, received, REGISTERED_UNITS, round, type Data, type Profile, type Scope } from '@/lib/model';
+import { ACCESS_LEVELS, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, getOrderType, getSupplierDetails, hasOperationalAccess, holidaysForMonth, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, received, REGISTERED_UNITS, round, type Data, type Entry, type Profile, type Scope } from '@/lib/model';
 
 const deletionTitles = {
+  deleteEntry:'Excluir programação',
   deleteShipmentLogged:'Excluir entrega',
   deleteReceiptLogged:'Excluir recebido',
   clearHistory:'Limpar histórico'
 } as const;
 const titles = {
   ...deletionTitles,
-  accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação',
+  accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação', undoCancel:'Anular cancelamento',
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Cadastrar conversão', profile:'Configurar perfil',
-  calendar:'Calendário do mês', holiday:'Novo feriado', pdfMaterialGroup:'Novo grupo de materiais',
+  holiday:'Novo feriado', pdfMaterialGroup:'Novo grupo de materiais',
   receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Revogar acesso', resetPassword:'Redefinir senha', setProfileActive:'Desativar acesso', setHolidayActive:'Desativar feriado'
 };
 const catalogOperations = {
@@ -32,10 +32,6 @@ export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:str
 );
 type Props = {operation:Operation;profile:Profile;data:Data;month:string;demo:boolean;onClose:()=>void;onSave:(input:Record<string,unknown>)=>Promise<void>;onError:(message:string)=>void;notification:ReactNode};
 type AllocationRow = {entry:string;amount:string;close:boolean};
-const today = () => {
-  const parts = new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Sao_Paulo'}).formatToParts(new Date());
-  return ['year','month','day'].map(key=>parts.find(part=>part.type===key)?.value).join('-');
-};
 function parseQuantity(value:string) {
   const text = value.trim();
   if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$/.test(text)) return NaN;
@@ -50,23 +46,33 @@ function Input({name,type='text',placeholder,initial}:{name:string;type?:string;
 function quantityInputValue(value:number) {
   return value.toLocaleString('pt-BR',{maximumSignificantDigits:21});
 }
-function QuantityInput({onValueChange,placeholder='0,000',...props}:Omit<ComponentProps<'input'>,'onChange'|'type'|'inputMode'> & {
+function groupDigits(value:string) {
+  return value.replace(/\B(?=(?:\d{3})+$)/g,'.');
+}
+function formatCode(value:string) {
+  return /^\d+$/.test(value) ? groupDigits(value) : value;
+}
+function GroupedInput({code=false,onValueChange,placeholder='0,000',...props}:Omit<ComponentProps<'input'>,'onChange'|'type'|'inputMode'> & {
+  code?:boolean;
   onValueChange?:(value:string)=>void;
 }) {
-  return <input {...props} inputMode="decimal" placeholder={placeholder} onKeyDown={event=>{
+  const groupedCode = useRef(code && typeof props.defaultValue==='string' && /^[\d.]+$/.test(props.defaultValue));
+  return <input {...props} inputMode={code ? 'text' : 'decimal'} placeholder={placeholder} onKeyDown={event=>{
     const input = event.currentTarget;
     const caret = input.selectionStart;
-    if (caret===null || caret!==input.selectionEnd) return;
+    if (caret===null || caret!==input.selectionEnd || (code && !/^[\d.]+$/.test(input.value))) return;
     if (event.key==='Backspace' && input.value[caret-1]==='.') input.setSelectionRange(caret-1,caret-1);
     if (event.key==='Delete' && input.value[caret]==='.') input.setSelectionRange(caret+1,caret+1);
   }} onChange={event=>{
     const input = event.currentTarget;
     const text = input.value;
+    const caret = input.selectionStart ?? text.length;
     const raw = text.replaceAll('.','');
-    if (/^[\d.]*(?:,\d*)?$/.test(text)) {
-      const caret = input.selectionStart ?? text.length;
+    const previousWasGrouped = groupedCode.current;
+    groupedCode.current = code && /^\d[\d.]*$/.test(text);
+    if (code ? /^[\d.]+$/.test(text) : /^[\d.]*(?:,\d*)?$/.test(text)) {
       const digitsBeforeCaret = text.slice(0,caret).replaceAll('.','').length;
-      const formatted = raw.replace(/^\d+/,integer=>integer.replace(/\B(?=(?:\d{3})+$)/g,'.'));
+      const formatted = raw.replace(/^\d+/,groupDigits);
       if (formatted!==text) {
         let position = 0;
         let characters = 0;
@@ -77,54 +83,65 @@ function QuantityInput({onValueChange,placeholder='0,000',...props}:Omit<Compone
         input.value = formatted;
         input.setSelectionRange(position,position);
       }
+    } else if (previousWasGrouped) {
+      // Preserve punctuation in newly inserted text and remove separators from the previous numeric value.
+      const inserted = (event.nativeEvent as InputEvent).data ?? '';
+      const start = Math.max(0,caret-inserted.length);
+      const prefix = text.slice(0,start).replaceAll('.','');
+      const insertion = text.slice(start,caret);
+      input.value = prefix + insertion + text.slice(caret).replaceAll('.','');
+      input.setSelectionRange(prefix.length+insertion.length,prefix.length+insertion.length);
     }
     onValueChange?.(input.value);
   }}/>;
 }
+function CodeInput({initial=''}:{initial?:string}) {
+  return <GroupedInput code name="code" defaultValue={formatCode(initial)} placeholder="Informe o código" autoComplete="off"/>;
+}
 function Quantity({name='quantity',initial,placeholder='0,000'}:{name?:string;initial?:number;placeholder?:string}) {
-  return <QuantityInput name={name} defaultValue={initial===undefined ? '' : quantityInputValue(initial)} placeholder={placeholder}/>;
+  return <GroupedInput name={name} defaultValue={initial===undefined ? '' : quantityInputValue(initial)} placeholder={placeholder}/>;
 }
 function CatalogUnitSelect({initial,onChange}:{initial?:string;onChange?:(unit:string)=>void}) {
-  const standard = initial ? catalogUnit(initial) : undefined;
-  return <select name="unit" defaultValue={standard ?? initial ?? ''} onChange={onChange ? event=>onChange(event.target.value) : undefined}>
+  return <select name="unit" defaultValue={initial ?? ''} onChange={event=>onChange?.(event.target.value)}>
     <option value="" disabled>Selecione a unidade</option>
     {REGISTERED_UNITS.map(({value,label})=><option key={value} value={value}>{label}</option>)}
-    {initial && !standard && <option value={initial}>{initial}</option>}
   </select>;
+}
+function scheduledOrderLabel(entry:Entry) {
+  return `${dateLabel(entry.date)} · ${orderTypes[getOrderType(entry)]}`;
 }
 export function OperationForm({operation,profile,data,month,demo,onClose,onSave,onError,notification}:Props) {
   const {kind,id,scope:previousScope} = operation;
   const catalog = kind in catalogOperations ? catalogOperations[kind as keyof typeof catalogOperations] : undefined;
   const deleting = Boolean(catalog && operation.remove);
-  const initial = data.entries.find(e=>e.id===(operation.entryId ?? id));
+  const initial = data.entries.find(e=>e.id===(operation.entryId ?? (kind==='entry'||kind==='cancel'||kind==='undoCancel'||kind==='deleteEntry' ? id : undefined)));
   const shipment = data.shipments.find(e=>e.id===id);
   const receipt = data.receipts.find(e=>e.id===id);
   const pendingShipment = kind==='receipt' ? data.shipments.find(e=>e.id===operation.shipmentId) : undefined;
+  const receiptFromPlanning = kind==='receipt' && Boolean(operation.entryId);
   const existingProfile = data.profiles.find(e=>e.email===id);
   const showTemporaryPassword = !demo && !existingProfile;
   const existingMaterial = kind==='material' ? data.materials.find(m=>m.id===id) : undefined;
-  const existingGroup = kind==='pdfMaterialGroup' ? data.pdfMaterialGroups?.find(group=>group.id===id) : undefined;
-  const [groupMaterialIds,setGroupMaterialIds] = useState(()=>existingGroup?.materialIds.filter(id=>data.materials.some(item=>item.id===id)) ?? []);
+  const existingGroup = kind==='pdfMaterialGroup' ? data.pdfMaterialGroups.find(group=>group.id===id) : undefined;
+  const [groupMaterialIds,setGroupMaterialIds] = useState(existingGroup?.materialIds ?? []);
   const [groupMaterialChoice,setGroupMaterialChoice] = useState('');
   const availableGroupMaterials = kind==='pdfMaterialGroup' ? data.materials.filter(item=>!groupMaterialIds.includes(item.id)) : [];
   const existingSupplier = kind==='supplier' && id ? getSupplierDetails(data,id) : undefined;
   const existingConversion = kind==='conversion' && previousScope ? data.conversions.find(c=>c.supplier===previousScope.supplier&&c.material===previousScope.material) : undefined;
   const movement = kind==='shipment' ? shipment : kind==='receipt' ? receipt ?? pendingShipment : undefined;
   const editingReceipt = kind==='receipt' ? receipt : undefined;
-  const linkedDelivery = editingReceipt && data.shipments.find(record=>record.id===editingReceipt.shipment);
-  const lockedEntryId = kind==='shipment' ? shipment?.entry : operation.entryId ?? linkedDelivery?.entry;
+  const lockedEntryId = kind==='shipment' ? shipment?.entry : undefined;
   const shipmentOrder = kind==='shipment' && data.entries.find(entry=>entry.id===(lockedEntryId ?? operation.entryId));
   const initialScope = kind==='conversion' ? previousScope : movement ?? initial;
-  const calendar = getCalendar(data,month);
-  const existingHoliday = (kind==='holiday'||kind==='setHolidayActive') && id ? listHolidays(data).find(holiday=>holiday.date===id) : undefined;
+  const holidays = kind==='entryMonth' ? holidaysForMonth(data,month) : [];
+  const existingHoliday = kind==='holiday'||kind==='setHolidayActive' ? data.holidays.find(holiday=>holiday.date===id) : undefined;
   const [annualHoliday,setAnnualHoliday] = useState(existingHoliday?.annual ?? false);
   const planningDays = kind==='entryMonth' ? calendarDays(month) : [];
   const [dailyQuantities,setDailyQuantities] = useState<Record<string,string>>({});
   const [supplier,setSupplier] = useState(initialScope?.supplier || '');
   const [material,setMaterial] = useState(initialScope?.material || '');
-  const [unit,setUnit] = useState(movement?.unit ?? '');
-  const [quantity,setQuantity] = useState(movement ? quantityInputValue(movement.quantity) : '');
-  const [nf,setNf] = useState(movement?.nf ?? '');
+  const [unit,setUnit] = useState(receiptFromPlanning ? '' : movement?.unit ?? '');
+  const [quantity,setQuantity] = useState(movement && !receiptFromPlanning ? quantityInputValue(movement.quantity) : '');
   const [role,setRole] = useState<Profile['role']>(existingProfile?.role ?? 'partner');
   const needsScopes = role==='partner';
   const [scopes,setScopes] = useState<Scope[]>(existingProfile?.scopes.length?existingProfile.scopes:[{supplier:'',material:''}]);
@@ -145,7 +162,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const canSchedule = Boolean(supplier && chosen && allowed(profile,{supplier,material}));
   const plannedEntries = kind==='entryMonth' && canSchedule ? planningDays.flatMap(({iso})=>{
     const raw = dailyQuantities[iso]?.trim();
-    if (!raw || calendar.holidays.includes(iso)) return [];
+    if (!raw || holidays.includes(iso)) return [];
     const quantity = parseQuantity(raw);
     return quantity===0 ? [] : [{date:iso,quantity}];
   }) : [];
@@ -153,15 +170,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const conversion = data.conversions.find(c=>c.supplier===supplier && c.material===material);
   const sameMovementScope = movement?.supplier===supplier && movement.material===material;
   const amount = parseQuantity(quantity);
-  function receiptMeasurement(selectedUnit:string) {
-    const matchingUnit = kind==='receipt' && [sameMovementScope ? editingReceipt?.unit : undefined,chosen?.unit,conversion?.unit].find(option=>
-      option && (catalogUnit(option) ?? option)===(catalogUnit(selectedUnit) ?? selectedUnit));
-    const actualUnit = matchingUnit || selectedUnit || chosen?.unit || '';
+  function receiptMeasurement(selectedUnit:string, invoiceAmount=amount) {
+    const actualUnit = selectedUnit;
     const retainedFactor = editingReceipt && sameMovementScope && editingReceipt.unit===actualUnit ? editingReceipt : undefined;
     const factor = retainedFactor ? retainedFactor.operation==='identity'?undefined:retainedFactor :
       actualUnit === conversion?.unit && actualUnit !== chosen?.unit ? conversion : undefined;
-    const missingReceiptConversion = kind==='receipt' && !!chosen && actualUnit !== chosen.unit && !factor && !retainedFactor;
-    const convert = round(!factor ? amount : factor.operation==='divide' ? amount/factor.factor : amount*factor.factor);
+    const missingReceiptConversion = kind==='receipt' && !!chosen && !!actualUnit && actualUnit !== chosen.unit && !factor && !retainedFactor;
+    const convert = round(!factor ? invoiceAmount : factor.operation==='divide' ? invoiceAmount/factor.factor : invoiceAmount*factor.factor);
     return {actualUnit,missingReceiptConversion,convert};
   }
   const {actualUnit,missingReceiptConversion,convert} = receiptMeasurement(unit);
@@ -172,8 +187,10 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   function allocateOrder(rows:AllocationRow[],index:number,entryId:string,measurement=receiptMeasurement(unit)) {
     const {convert,missingReceiptConversion} = measurement;
     const entry = available.find(order=>order.id===entryId);
-    if (!pendingShipment || !entry || missingReceiptConversion || !Number.isFinite(convert) || convert<=0) {
-      return rows.map((row,i)=>i===index ? {...row,entry:entryId,close:false} : row);
+    if (!entry || !measurement.actualUnit || missingReceiptConversion || !Number.isFinite(convert) || convert<=0) {
+      return rows.map((row,i)=>i===index
+        ? {entry:entryId,amount:entry ? quantityInputValue(balanceFor(entry)) : '',close:false}
+        : row);
     }
     const otherRows = rows.filter((_,i)=>i!==index);
     const remaining = round(convert-otherRows.reduce((sum,row)=>sum+(row.entry ? parseQuantity(row.amount)||0 : 0),0));
@@ -190,21 +207,29 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const [allocations,setAllocations] = useState<AllocationRow[]>(()=>{
     if (editingReceipt) return editingReceipt.allocations.map(row=>({entry:row.entry,amount:quantityInputValue(row.quantity),close:row.close}));
     const rows = [{entry:'',amount:'',close:false}];
-    const suggestedEntry = available.find(entry=>entry.id===pendingShipment?.entry);
+    const suggestedEntry = available.find(entry=>entry.id===(operation.entryId ?? pendingShipment?.entry));
     return suggestedEntry ? allocateOrder(rows,0,suggestedEntry.id) : rows;
   });
   function changeReceiptUnit(nextUnit:string) {
     setUnit(nextUnit);
-    if (!pendingShipment) return;
+    if (editingReceipt) return;
     const measurement = receiptMeasurement(nextUnit);
-    if (measurement.actualUnit===actualUnit || measurement.missingReceiptConversion ||
+    if (measurement.actualUnit!==actualUnit) suggestAllocations(measurement);
+  }
+  function changeInvoiceQuantity(nextQuantity:string) {
+    setQuantity(nextQuantity);
+    if (kind==='receipt' && !editingReceipt) suggestAllocations(receiptMeasurement(unit,parseQuantity(nextQuantity)));
+  }
+  function suggestAllocations(measurement:ReturnType<typeof receiptMeasurement>) {
+    if (!measurement.actualUnit || measurement.missingReceiptConversion ||
       !Number.isFinite(measurement.convert) || measurement.convert<=0) return;
     setAllocations(rows=>{
+      if (!rows.some(row=>row.entry)) return rows;
       const cleared = rows.map(row=>({...row,amount:'',close:false}));
       const recalculated = cleared.reduce((next,row,index)=>
         row.entry ? allocateOrder(next,index,row.entry,measurement) : next,cleared);
-      const filled = recalculated.filter(row=>row.entry && row.amount);
-      const remaining = round(measurement.convert-filled.reduce((sum,row)=>sum+parseQuantity(row.amount),0));
+      const filled = recalculated.filter(row=>row.entry);
+      const remaining = round(measurement.convert-filled.reduce((sum,row)=>sum+(parseQuantity(row.amount)||0),0));
       const hasAnotherOrder = available.some(order=>!filled.some(row=>row.entry===order.id));
       if (!filled.length || (remaining>0 && hasAnotherOrder)) filled.push({entry:'',amount:'',close:false});
       return filled;
@@ -215,15 +240,15 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     const entry = available.find(order=>order.id===row.entry);
     return entry && !row.close && round(parseQuantity(row.amount))>balanceFor(entry);
   });
-  const approvalBlocked = Boolean(pendingShipment && available.length>0 && !missingReceiptConversion && Number.isFinite(convert) && convert>0
-    && (hasUnconfirmedExcess || unallocated!==0));
+  const allocationBlocked = kind==='receipt' && !editingReceipt && available.length>0 && !missingReceiptConversion && Number.isFinite(convert) && convert>0
+    && (hasUnconfirmedExcess || unallocated!==0);
   const kindsWithScope = ['receipt','entry','entryMonth','shipment','conversion'];
   const scoped = !deleting && kindsWithScope.includes(kind);
   const title = pendingShipment ? 'Aprovar entrega' : catalog && deleting ? catalog.deleteTitle : catalog && (id || previousScope) ? catalog.editTitle :
     kind==='profile'&&existingProfile ? 'Editar perfil' : kind==='setProfileActive'&&operation.active ? 'Reativar acesso' :
     movement ? kind==='shipment'?'Editar entrega':'Editar recebido' : kind==='setHolidayActive'&&operation.active ? 'Reativar feriado' : titles[kind];
   const confirmingDeletion = Object.hasOwn(deletionTitles,kind);
-  const submitLabel = deleting || confirmingDeletion ? 'Confirmar exclusão' : kind==='rejectShipment'||kind==='undoShipmentRejection'||kind==='cancel'||kind==='revoke'||kind==='setProfileActive'||kind==='setHolidayActive' ? title :
+  const submitLabel = deleting || confirmingDeletion ? 'Confirmar exclusão' : kind==='rejectShipment'||kind==='undoShipmentRejection'||kind==='cancel'||kind==='undoCancel'||kind==='revoke'||kind==='setProfileActive'||kind==='setHolidayActive' ? title :
     pendingShipment ? 'Aprovar entrega' : kind==='entryMonth' ? 'Salvar programação' : 'Salvar registro';
   const catalogName = kind==='material' && existingMaterial ? `${existingMaterial.name} (${existingMaterial.id})` :
     kind==='supplier' ? id : existingGroup ? existingGroup.name : existingHoliday ? `${existingHoliday.description} (${dateLabel(existingHoliday.date)})` :
@@ -236,11 +261,10 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     ? (data.planningInvoices ?? planningInvoices(data.shipments,data.receipts)).filter(invoice=>invoice.entry===operation.entryId)
       .sort((a,b)=>b.date.localeCompare(a.date))
     : [];
-  const sourceDelivery = shipment ?? pendingShipment;
   const receiptsToDisplay = planningReceiptDetails
     ? data.receipts.filter(record=>record.allocations.some(allocation=>allocation.entry===operation.entryId))
       .sort((a,b)=>b.date.localeCompare(a.date))
-    : readonly ? [receipt] : [];
+    : kind==='receiptDetails' && receipt ? [receipt] : [];
   const updateAllocation = (index:number, update:Partial<typeof allocations[number]>)=>setAllocations(rows=>rows.map((r,i)=>i===index?{...r,...update}:r));
   function changeScope(nextSupplier:string,nextMaterial:string) {
     setSupplier(nextSupplier);
@@ -249,7 +273,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     if(kind==='receipt')setAllocations([{entry:'',amount:'',close:false}]);
   }
   function changeSupplier(nextSupplier:string) {
-    const keepMaterial = kind==='entryMonth' && (!nextSupplier || allowed(profile,{supplier:nextSupplier,material}));
+    const keepMaterial = (kind==='entryMonth' || kind==='shipment' || kind==='receipt') &&
+      (!nextSupplier || allowed(profile,{supplier:nextSupplier,material}));
     changeScope(nextSupplier,keepMaterial ? material : '');
   }
   function moveGroupMaterial(index:number, offset:number) {
@@ -273,6 +298,12 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     const fields = new FormData(formElement);
     const form = Object.fromEntries(fields.entries());
     const input:Record<string,unknown> = {...form,action:deleting && catalog ? catalog.deleteAction : kind,id,month};
+    if ((kind==='material' || kind==='supplier') && !deleting) {
+      const previousCode = existingMaterial?.id ?? existingSupplier?.code ?? '';
+      const code = String(form.code).trim();
+      input.code = code===formatCode(previousCode) ? previousCode
+        : /^\d{1,3}(?:\.\d{3})+$/.test(code) ? code.replaceAll('.','') : code;
+    }
     if (kind==='pdfMaterialGroup' && !deleting) {
       input.materialIds = groupMaterialIds;
       input.materialsPerPage = Number(form.materialsPerPage);
@@ -292,22 +323,18 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     if (kind==='shipment') {
       input.entry = lockedEntryId ?? form.entry;
     }
-    if (kind==='receipt') input.unit = actualUnit;
     if (kind==='receipt') {
-      if (editingReceipt) {
-        input.receiptId = editingReceipt.id;
-        input.shipment = editingReceipt.shipment;
-      }
+      input.unit = actualUnit;
+      if (editingReceipt) input.receiptId = editingReceipt.id;
       if (pendingShipment) input.approveShipment = pendingShipment.id;
       input.allocations = allocations.map(a=>({entry:a.entry,quantity:parseQuantity(a.amount),close:a.close}));
-      if (nf.trim() && editingReceipt?.unit===actualUnit) input.invoicedQuantity = editingReceipt.invoicedQuantity;
     }
     if (kind==='revoke') input.email = id;
     if (kind==='clearHistory') input.historyIds = operation.historyIds;
     if (kind==='setProfileActive'||kind==='setHolidayActive') input.active = operation.active;
     if (kind==='profile') Object.assign(input,{role,scopes:needsScopes?scopes:[]});
     const schema = deleting ? undefined : kind==='accountSettings' ? (demo ? accountInput : accountWithPasswordInput)
-      : kind==='material' ? materialFormInput(Boolean(existingMaterial && !existingMaterial.type))
+      : kind==='material' ? materialFormInput
       : kind==='profile' ? profileFormInput(showTemporaryPassword)
       : operationFormInputs[kind];
     const validation = schema?.safeParse(input);
@@ -318,7 +345,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
       onError(message);
       return;
     }
-    if (missingReceiptConversion || approvalBlocked || (pendingShipment && !available.length)) {
+    if (missingReceiptConversion || allocationBlocked || (pendingShipment && !available.length)) {
       onError(missingReceiptConversion ? 'Cadastre a conversão para a unidade selecionada'
         : !available.length ? 'Cadastre uma programação com saldo pendente para aprovar a entrega'
         : hasUnconfirmedExcess ? 'Distribua o excedente ou confirme o encerramento com excedente'
@@ -351,6 +378,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {scoped && <div className="form-grid">
           <Field label="Fornecedor"><select data-validation-field="supplier" value={supplier} disabled={Boolean(pendingShipment || lockedEntryId)} onChange={e=>changeSupplier(e.target.value)}><option value="">Selecione um fornecedor</option>{data.suppliers.filter(s=>hasOperationalAccess(profile)||profile.scopes.some(p=>p.supplier===s)).map(s=><option key={s}>{s}</option>)}</select></Field>
           <Field label="Material"><select data-validation-field="material" value={material} disabled={Boolean(pendingShipment || lockedEntryId)} onChange={e=>changeScope(supplier,e.target.value)}><option value="">Selecione um material</option>{data.materials.filter(m=>allowed(profile,{supplier,material:m.id})).map(m=><option key={m.id} value={m.id}>{m.name} · {m.id}{kind==='entryMonth' ? ' · '+m.unit : ''}</option>)}</select></Field>
+          {(kind==='entryMonth'||kind==='entry')&&<Field label="Tipo de pedido" wide>
+            <select name="orderType" defaultValue={getOrderType(initial)}>
+              {Object.entries(orderTypes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+            </select>
+          </Field>}
         </div>}
         {kind==='entryMonth'&&<fieldset className="planning-calendar" disabled={!canSchedule || saving}>
           <legend>{monthLabel(month)}</legend>
@@ -358,13 +390,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             <div className="planning-grid" inert={!canSchedule}>
               {['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'].map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
               {planningDays.map(({iso,day,weekday})=>{
-                const holiday = calendar.holidays.includes(iso);
+                const holiday = holidays.includes(iso);
                 const weekend = weekday===0 || weekday===6;
                 const dayClass = holiday ? 'planning-holiday' : weekend ? 'planning-weekend' : '';
                 return <label key={iso} className={`planning-day ${dayClass}`.trimEnd()}
                   style={day===1 ? {gridColumnStart:weekday+1} : undefined}>
                   <span>Dia {String(day).padStart(2,'0')}</span>
-                  <QuantityInput name={iso} data-validation-field="days" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
+                  <GroupedInput name={iso} data-validation-field="days" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
                     onValueChange={value=>setDailyQuantities({...dailyQuantities,[iso]:value})}
                     aria-label={`Quantidade em ${dateLabel(iso)}${chosen ? ' ('+chosen.unit+')' : ''}${holiday?' — feriado':''}`}/>
                 </label>;
@@ -375,27 +407,27 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {kind==='entry'&&<div className="form-grid"><Field label="Data prevista"><Input name="date" type="date" initial={initial?.date || month+'-01'}/></Field><Field label={chosen?'Quantidade programada ('+chosen.unit+')':'Quantidade programada'}><Quantity initial={initial?.quantity}/></Field></div>}
         {kind==='shipment'&& <div className="form-grid">
           <Field label="Pedido programado">
-            {lockedEntryId ? <input readOnly value={shipmentOrder ? dateLabel(shipmentOrder.date) : lockedEntryId}/> :
+            {lockedEntryId ? <input readOnly value={shipmentOrder ? `${scheduledOrderLabel(shipmentOrder)} · ${fmt(balanceFor(shipmentOrder))} ${chosen?.unit ?? ''}`.trim() : lockedEntryId}/> :
               <select className="scheduled-order-select" key={JSON.stringify([supplier,material])} name="entry" disabled={!available.length}
                 defaultValue={available.some(entry=>entry.id===operation.entryId) ? operation.entryId : ''}>
                 <option value="">{!supplier || !material ? 'Selecione o fornecedor e o material' : available.length ? 'Selecione um pedido' : 'Nenhum pedido com saldo pendente'}</option>
-                {available.map(entry=><option key={entry.id} value={entry.id}>{dateLabel(entry.date)} · Saldo {fmt(balanceFor(entry))} {chosen?.unit}</option>)}
+                {available.map(entry=><option key={entry.id} value={entry.id}>{scheduledOrderLabel(entry)} · {fmt(balanceFor(entry))} {chosen?.unit}</option>)}
               </select>}
           </Field>
-          <Field label="Data de entrega"><Input name="date" type="date" initial={shipment ? deliveryDate(shipment) : shipmentOrder ? shipmentOrder.date : today()}/></Field>
+          <Field label="Data de entrega"><Input name="date" type="date" initial={shipment?.date ?? (shipmentOrder ? shipmentOrder.date : currentPlanningDay())}/></Field>
         </div>}
         {(kind==='receipt'||kind==='shipment')&&<>
           <div className="form-grid">
-            <Field label="Quantidade na nota fiscal"><QuantityInput name="quantity" value={quantity} onValueChange={setQuantity}/></Field>
+            <Field label="Quantidade na nota fiscal"><GroupedInput name="quantity" value={quantity} onValueChange={changeInvoiceQuantity}/></Field>
             <Field label="Unidade na nota fiscal">{kind==='shipment' ? <CatalogUnitSelect initial={shipment?.unit}/> :
               <CatalogUnitSelect key={JSON.stringify([supplier,material])} initial={actualUnit} onChange={changeReceiptUnit}/>}</Field>
-            <Field label="Número da nota fiscal"><input name="nf" value={nf} onChange={e=>setNf(e.target.value)} placeholder="Informe o número da nota fiscal"/></Field>
-            <Field label="Número do frete"><Input name="freight" initial={movement?.freight} placeholder="Informe o número do frete"/></Field>
+            <Field label="Número da nota fiscal"><Input name="nf" initial={receiptFromPlanning ? undefined : movement?.nf} placeholder="Informe o número da nota fiscal"/></Field>
+            <Field label="Número do frete"><Input name="freight" initial={receiptFromPlanning ? undefined : movement?.freight} placeholder="Informe o número do frete"/></Field>
             {kind==='shipment'&&<Field label="Observações" wide><textarea name="notes" rows={3} defaultValue={shipment?.notes} placeholder="Adicione sua observações"/></Field>}
             {kind==='receipt'&&<>
-              <Field label="Data de entrega"><Input name="date" type="date" initial={editingReceipt?.date ?? (sourceDelivery ? deliveryDate(sourceDelivery) : operation.entryId && initial ? initial.date : today())}/></Field>
-              <Field label="Registrado por"><input className="delivery-author" value={pendingShipment?.author ?? linkedDelivery?.author ?? editingReceipt?.author ?? profile.name} placeholder="Responsável não informado" disabled/></Field>
-              {pendingShipment&&<Field label="Observações" wide><textarea readOnly rows={3} value={pendingShipment.notes || 'Sem observações'}/></Field>}
+              <Field label="Data de entrega"><Input name="date" type="date" initial={editingReceipt?.date ?? pendingShipment?.date ?? currentPlanningDay()}/></Field>
+              <Field label="Registrado por"><input className="delivery-author" value={movement?.author ?? profile.name} disabled/></Field>
+              {(pendingShipment || receiptFromPlanning)&&<Field label="Observações" wide><textarea readOnly rows={3} value={pendingShipment?.notes || 'Sem observações'}/></Field>}
             </>}
           </div>
           {kind==='receipt'&& <div className="allocation">
@@ -405,20 +437,20 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             </div>
             {pendingShipment && !available.length && <p className="info">Não existe mais nenhum pedido programado pendente para este fornecedor e material, cadastre uma programação para aprovar o recebimento</p>}
             {missingReceiptConversion && <p className="info">Não existe uma conversão cadastrada para este material com essa unidade deste fornecedor, cadastre uma em cadastros ou converta de forma manual</p>}
-            {approvalBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente.</p>}
+            {allocationBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente.</p>}
             {allocations.map((a,i)=>{
               const entry=available.find(e=>e.id===a.entry);
               const balance=entry?balanceFor(entry):0;
               const allocated=parseQuantity(a.amount);
               const difference=round(balance-allocated);
               const excess = difference<0 ? -difference :
-                pendingShipment && !missingReceiptConversion && difference===0 && unallocated>0 ? unallocated : 0;
+                !editingReceipt && actualUnit && !missingReceiptConversion && difference===0 && unallocated>0 ? unallocated : 0;
               return <div className="allocation-row" key={i}><div className="form-grid allocation-grid">
                 <Field label="Pedidos"><select data-validation-field={`allocations.${i}.entry`} value={a.entry} onChange={e=>{
                   const entryId = e.target.value;
                   setAllocations(rows=>allocateOrder(rows,i,entryId));
-                }}><option value="">Selecione</option>{available.filter(e=>e.id===a.entry||!allocations.some(other=>other.entry===e.id)).map(e=><option key={e.id} value={e.id}>{dateLabel(e.date)} · Saldo {fmt(balanceFor(e))} {chosen?.unit}</option>)}</select></Field>
-                <Field label="Quantidade a abater"><QuantityInput data-validation-field={`allocations.${i}.quantity`} value={a.amount} onValueChange={value=>{
+                }}><option value="">Selecione</option>{available.filter(e=>e.id===a.entry||!allocations.some(other=>other.entry===e.id)).map(e=><option key={e.id} value={e.id}>{scheduledOrderLabel(e)} · {fmt(balanceFor(e))} {chosen?.unit}</option>)}</select></Field>
+                <Field label="Quantidade a abater"><GroupedInput data-validation-field={`allocations.${i}.quantity`} value={a.amount} onValueChange={value=>{
                   const nextAmount=parseQuantity(value);
                   updateAllocation(i,{amount:value,close:nextAmount>0 && Math.sign(round(balance-nextAmount))===Math.sign(difference) && a.close});
                 }}/></Field>
@@ -426,12 +458,12 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
               </div>
               {entry&&allocated>0&&difference>0&&<label className="check">
                 <input type="checkbox" checked={a.close} onChange={e=>updateAllocation(i,{close:e.target.checked})}/>
-                Encerrar saldo restante de {fmt(difference)} {chosen?.unit}
+                Encerrar saldo faltante de {fmt(difference)} {chosen?.unit}?
               </label>}
               {entry&&allocated>0&&excess>0&&<label className="check">
                 <input type="checkbox" checked={a.close} onChange={e=>{
                   const close=e.target.checked;
-                  if (!pendingShipment) {
+                  if (editingReceipt) {
                     updateAllocation(i,{close});
                     return;
                   }
@@ -445,7 +477,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
                     return next;
                   });
                 }}/>
-                Encerrar pedido com excedente de {fmt(excess)} {chosen?.unit}
+                Encerrar saldo excedente de {fmt(excess)} {chosen?.unit}?
               </label>}
               </div>;
             })}
@@ -478,16 +510,16 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           </fieldset>}
         </>}
         {kind==='material'&&!deleting&&<div className="form-grid">
-          <Field label="Código"><Input name="code" placeholder="Informe o código" initial={existingMaterial?.id}/></Field>
+          <Field label="Código"><CodeInput initial={existingMaterial?.id}/></Field>
+          <Field label="Material"><Input name="name" placeholder="Informe o material" initial={existingMaterial?.name}/></Field>
           <Field label="Unidade"><CatalogUnitSelect initial={existingMaterial?.unit}/></Field>
-          <Field label="Nome do material"><Input name="name" placeholder="Informe o material" initial={existingMaterial?.name}/></Field>
-          <Field label="Tipo de material"><select name="type" defaultValue={existingMaterial?.type ?? ''}>
-            <option value="" disabled={!existingMaterial || Boolean(existingMaterial.type)}>{existingMaterial && !existingMaterial.type ? 'Sem tipo definido' : 'Selecione um tipo'}</option>
+          <Field label="Tipo"><select name="type" defaultValue={existingMaterial?.type ?? ''}>
+            <option value="" disabled>Selecione um tipo</option>
             {MATERIAL_TYPES.map(type=><option key={type}>{type}</option>)}
           </select></Field>
         </div>}
         {kind==='supplier'&&!deleting&&<div className="form-grid">
-          <Field label="Código"><Input name="code" placeholder="Informe o código" initial={existingSupplier?.code}/></Field>
+          <Field label="Código"><CodeInput initial={existingSupplier?.code}/></Field>
           <Field label="Nome do fornecedor"><Input name="name" placeholder="Informe o fornecedor" initial={id}/></Field>
           <Field label="Nome do responsável" wide><Input name="responsible" placeholder="Informe o responsável" initial={existingSupplier?.responsible}/></Field>
           <Field label="E-mail"><Input name="email" type="email" placeholder="ana@email.com.br" initial={existingSupplier?.email}/></Field>
@@ -520,11 +552,6 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             </div>)}
           </div>}
         </>}
-        {kind==='calendar'&&<div className="form-grid">
-          <Field label="Turnos"><Input name="shifts" type="number" initial={calendar.shifts} placeholder="Informe o número de turnos"/></Field>
-          <Field label="Dias de segunda a sexta"><Input name="weekdays" type="number" initial={calendar.weekdays} placeholder="Calcular automaticamente"/></Field>
-          <Field label="Sábados"><Input name="saturdays" type="number" initial={calendar.saturdays} placeholder="Calcular automaticamente"/></Field>
-        </div>}
         {kind==='holiday'&&!deleting&&<div className="form-grid">
           <Field label="Recorrência"><select name="annual" value={String(annualHoliday)} onChange={e=>setAnnualHoliday(e.target.value==='true')}>
             <option value="false">Data única</option>
@@ -535,7 +562,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           <Field label="Nome do feriado" wide><Input name="description" placeholder="Descreva o feriado" initial={existingHoliday?.description}/></Field>
         </div>}
         {confirmingDeletion&&<>
-          {kind==='deleteShipmentLogged'&&<p>A entrega de <strong>{shipment?.supplier}</strong> em <strong>{shipment && dateLabel(deliveryDate(shipment))}</strong> será excluída</p>}
+          {kind==='deleteEntry'&&<p>Excluir definitivamente a programação de <strong>{initial?.material}</strong> para <strong>{initial?.supplier}</strong> em <strong>{initial && dateLabel(initial.date)}</strong>?</p>}
+          {kind==='deleteShipmentLogged'&&<p>A entrega de <strong>{shipment?.supplier}</strong> em <strong>{shipment && dateLabel(shipment.date)}</strong> será excluída</p>}
           {kind==='deleteReceiptLogged'&&<p>O recebimento de <strong>{receipt?.supplier}</strong> em <strong>{receipt && dateLabel(receipt.date)}</strong> será excluído e suas baixas serão estornadas</p>}
           {kind==='clearHistory'&&<p>{operation.historyIds.length===1
             ? 'O registro selecionado será apagado do histórico'
@@ -544,8 +572,9 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             <p>Esta exclusão é definitiva e não gera um novo registro no histórico</p>}
         </>}
         {kind==='cancel'&&<p>Cancelar a programação de {initial?.supplier} em {initial?dateLabel(initial.date):''}? O registro ficará disponível no histórico</p>}
-        {kind==='rejectShipment'&&shipment&&<p>Deseja realmente reprovar a entrega de <strong>{shipment.supplier}</strong> de <strong>{dateLabel(deliveryDate(shipment))}</strong>?</p>}
-        {kind==='undoShipmentRejection'&&shipment&&<p>A entrega de <strong>{shipment.supplier}</strong> de <strong>{dateLabel(deliveryDate(shipment))}</strong> voltará a aguardar aprovação</p>}
+        {kind==='undoCancel'&&<p>Anular o cancelamento da programação de <strong>{initial?.material}</strong> para <strong>{initial?.supplier}</strong> em <strong>{initial && dateLabel(initial.date)}</strong>?</p>}
+        {kind==='rejectShipment'&&shipment&&<p>Deseja realmente reprovar a entrega de <strong>{shipment.supplier}</strong> de <strong>{dateLabel(shipment.date)}</strong>?</p>}
+        {kind==='undoShipmentRejection'&&shipment&&<p>A entrega de <strong>{shipment.supplier}</strong> de <strong>{dateLabel(shipment.date)}</strong> voltará a aguardar aprovação</p>}
         {kind==='resetPassword'&&<>
           <p>Defina uma senha temporária para <b>{existingProfile?.email}</b></p>
           <PasswordField label="Nova senha temporária" name="password" autoComplete="new-password" placeholder="Informe a nova senha temporária"/>
@@ -569,47 +598,45 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           <Field label="Observações" wide><textarea readOnly rows={3} value={invoice.notes || 'Sem observações'}/></Field>
         </div>)}
         {receiptsToDisplay.map(receipt=>{
-          const detailsDelivery = data.shipments.find(record=>record.id===(receipt?.shipment ?? operation.shipmentId));
-          const detailsRecord = receipt ?? detailsDelivery;
-          if (!detailsRecord) return null;
-          const detailsMaterial = data.materials.find(record=>record.id===detailsRecord.material);
+          const detailsDelivery = data.shipments.find(record=>record.id===receipt.shipment);
+          const detailsMaterial = data.materials.find(record=>record.id===receipt.material);
           const details = <>
             <div className="form-grid">
               {!planningReceiptDetails&&<>
-                <Field label="Fornecedor"><input readOnly value={detailsRecord.supplier}/></Field>
-                <Field label="Material"><input readOnly value={detailsMaterial ? `${detailsMaterial.name} · ${detailsMaterial.id}` : detailsRecord.material}/></Field>
+                <Field label="Fornecedor"><input readOnly value={receipt.supplier}/></Field>
+                <Field label="Material"><input readOnly value={detailsMaterial ? `${detailsMaterial.name} · ${detailsMaterial.id}` : receipt.material}/></Field>
               </>}
-              <Field label="Quantidade na nota fiscal"><input readOnly value={fmt(receipt?.invoicedQuantity ?? detailsRecord.quantity)}/></Field>
-              <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(unit=>unit.value===catalogUnit(detailsRecord.unit))?.label ?? detailsRecord.unit}/></Field>
-              <Field label="Número da nota fiscal"><input readOnly value={detailsRecord.nf || '—'}/></Field>
-              <Field label="Número do frete"><input readOnly value={detailsRecord.freight || '—'}/></Field>
-              <Field label="Data de entrega"><input readOnly value={dateLabel(receipt?.date ?? (detailsDelivery ? deliveryDate(detailsDelivery) : detailsRecord.date))}/></Field>
-              <Field label="Registrado por"><input readOnly value={detailsDelivery?.author ?? detailsRecord.author}/></Field>
-              {receipt&&<Field label="Quantidade final"><input readOnly value={`${fmt(receipt.converted)} ${detailsMaterial?.unit ?? ''}`.trim()}/></Field>}
-              {receipt&&<Field label="Fator aplicado"><input readOnly value={receipt.operation==='identity' ? '× 1' : `${receipt.operation==='divide'?'÷':'×'} ${fmt(receipt.factor,8)}`}/></Field>}
+              <Field label="Quantidade na nota fiscal"><input readOnly value={fmt(receipt.quantity)}/></Field>
+              <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(unit=>unit.value===receipt.unit)?.label ?? receipt.unit}/></Field>
+              <Field label="Número da nota fiscal"><input readOnly value={receipt.nf || '—'}/></Field>
+              <Field label="Número do frete"><input readOnly value={receipt.freight || '—'}/></Field>
+              <Field label="Data de entrega"><input readOnly value={dateLabel(receipt.date)}/></Field>
+              <Field label="Registrado por"><input readOnly value={detailsDelivery?.author ?? receipt.author}/></Field>
+              <Field label="Quantidade final"><input readOnly value={`${fmt(receipt.converted)} ${detailsMaterial?.unit ?? ''}`.trim()}/></Field>
+              <Field label="Fator aplicado"><input readOnly value={receipt.operation==='identity' ? '× 1' : `${receipt.operation==='divide'?'÷':'×'} ${fmt(receipt.factor,8)}`}/></Field>
               {kind==='receiptDetails'&&<Field label="Observações" wide><textarea readOnly rows={3} value={detailsDelivery?.notes || 'Sem observações'}/></Field>}
             </div>
             <div className="allocation">
               <div className="allocation-title"><h3>Pedidos vinculados</h3></div>
-              {receipt?.allocations.length ? receipt.allocations.map(allocation=>{
+              {receipt.allocations.map(allocation=>{
                 const entry=data.entries.find(record=>record.id===allocation.entry);
                 const orderDate=entry ? dateLabel(entry.date) : 'Pedido indisponível';
                 const unit=detailsMaterial?.unit ?? '';
                 return <div className="allocation-row" key={allocation.entry}>
                   <div className="form-grid">
-                    <Field label="Pedidos"><input readOnly value={allocation.balanceBefore===undefined ? orderDate : `${orderDate} · Saldo ${fmt(allocation.balanceBefore)} ${unit}`.trim()}/></Field>
+                    <Field label="Pedidos"><input readOnly value={`${orderDate} · ${fmt(allocation.balanceBefore)} ${unit}`.trim()}/></Field>
                     <Field label="Quantidade a abater"><input readOnly value={`${fmt(allocation.quantity)} ${unit}`.trim()}/></Field>
                   </div>
                   {allocation.close&&<p className="info">Saldo encerrado</p>}
                 </div>;
-              }) : <p className="info">Nenhum pedido vinculado</p>}
+              })}
             </div>
           </>;
-          if (planningReceiptDetails && receipt) return <details className="planning-receipt-details" key={receipt.id}>
+          if (planningReceiptDetails) return <details className="planning-receipt-details" key={receipt.id}>
             <summary>Recebido {`${fmt(receipt.converted)} ${detailsMaterial?.unit ?? ''}`.trim()} · DIA {dateLabel(receipt.date)}{receipt.nf && ` · NF ${receipt.nf}`}</summary>
             <div className="planning-receipt-content">{details}</div>
           </details>;
-          return <Fragment key={detailsRecord.id}>{details}</Fragment>;
+          return <Fragment key={receipt.id}>{details}</Fragment>;
         })}
       </div>
       <div className="dialog-footer">

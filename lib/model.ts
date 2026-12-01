@@ -10,18 +10,27 @@ export const ACCESS_LEVELS = {
   partner:{label:'Nível 1 - Gestão de terceiros',description:'Gerenciamento de entregas para as combinações de fornecedor e material autorizadas no perfil.'}
 } as const;
 const specialistSections = {receiving:'Recebidos',delivery:'Entregas',planning:'Programação'} as const;
-export type ProfileRole = keyof typeof ACCESS_LEVELS;
+type ProfileRole = keyof typeof ACCESS_LEVELS;
 export const PROFILE_ROLES = Object.keys(ACCESS_LEVELS) as ProfileRole[];
-export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active?: boolean };
+export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean };
 export const MATERIAL_TYPES = [
   'Cimento','Pedra','Areia','Aditivo','Sílica','Coque','CA-50','CA-60',
   'Desmoldante','Combustível','Madeira','Arruela','Outro'
 ] as const;
 export type MaterialType = typeof MATERIAL_TYPES[number];
-export type Material = { id: string; name: string; unit: string; type?: MaterialType };
+export type Material = { id: string; name: string; unit: string; type: MaterialType };
 export type SupplierDetails = { code: string; responsible: string; email: string; contact: string };
-export type Entry = Scope & { id: string; date: string; quantity: number; canceled?: boolean; closed?: boolean };
-export type Shipment = Scope & { id: string; date: string; arrival: string; quantity: number; unit: string; nf: string; freight?: string; notes?: string; author: string; converted?: number; entry?: string; rejected?: boolean; registeredAt?: string };
+export const orderTypes = {normal:'Normal',extra:'Extra',monthly:'Mensal',urgent:'Urgente'} as const;
+export type OrderType = keyof typeof orderTypes;
+export type Entry = Scope & { id: string; date: string; quantity: number; orderType?: OrderType; canceled?: boolean; closed?: boolean };
+export function getOrderType(entry?: Pick<Entry,'orderType'>): OrderType {
+  return entry?.orderType ?? 'normal';
+}
+export function hasPlanningLinks(data: Pick<Data,'shipments'|'receipts'>, entryId: string) {
+  return data.shipments.some(shipment=>shipment.entry===entryId) ||
+    data.receipts.some(receipt=>receipt.allocations.some(allocation=>allocation.entry===entryId));
+}
+export type Shipment = Scope & { id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; entry: string; rejected?: boolean; registeredAt: string };
 type PlanningInvoice = Pick<Shipment,'id'|'quantity'|'unit'|'nf'|'freight'|'notes'> & {
   entry:string; date:string; allocatedQuantity?:number;
 };
@@ -35,68 +44,61 @@ export function planningInvoices(shipments: Shipment[], receipts: Receipt[]): Pl
     }
     allocationsByShipment.set(receipt.shipment,allocations);
   }
-  return shipments.flatMap(({id,entry,rejected,quantity,unit,nf,freight,notes,arrival,date})=>{
+  return shipments.flatMap(({id,entry,rejected,quantity,unit,nf,freight,notes,date})=>{
     if (rejected) return [];
     const allocations = allocationsByShipment.get(id);
-    const entries = new Set(allocations?.keys());
-    if (entry) entries.add(entry);
+    const entries = new Set([entry,...(allocations?.keys() ?? [])]);
     return Array.from(entries,entry=>({
-      id,entry,quantity,unit,nf,freight,notes,date:arrival || date,allocatedQuantity:allocations?.get(entry)
+      id,entry,quantity,unit,nf,freight,notes,date,allocatedQuantity:allocations?.get(entry)
     }));
   });
 }
-export function deliveryDate(shipment:Shipment) {
-  return shipment.arrival || shipment.date;
-}
-export type Allocation = { entry: string; quantity: number; close: boolean; balanceBefore?: number };
-export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: string; invoicedQuantity?: number; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string; registeredAt?: string };
-export type Conversion = Scope & { unit: string; factor: number; operation: 'divide' | 'multiply' };
-export type Holiday = {date:string; description:string; active:boolean; annual?:boolean};
-export type Calendar = { holidays: string[]; shifts: number; weekdays?: number; saturdays?: number };
+export type Allocation = { entry: string; quantity: number; close: boolean; balanceBefore: number };
+type ConversionOperation = 'divide' | 'multiply';
+export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: ConversionOperation | 'identity'; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string; registeredAt: string };
+export type Conversion = Scope & { unit: string; factor: number; operation: ConversionOperation };
+export type Holiday = {date:string; description:string; active:boolean; annual:boolean};
 export const MAX_MATERIALS_PER_PAGE = 6;
 export type MaterialGroupSelection = {materials: Material[]; groupName: string; materialsPerPage: number};
-export type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage?: number };
-export type Publication = { id: string; month: string; date: string; entries: Entry[]; calendar: Calendar; materials: Material[]; groupName?: string; materialsPerPage?: number };
-export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios','Outros'] as const;
+type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage: number };
+export type MonthlySchedule = { month: string; entries: Entry[]; holidays: string[]; materials: Material[]; groupName?: string };
+export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios'] as const;
 export type HistoryCategory = typeof HISTORY_CATEGORIES[number];
-export type HistoryRecord = {
-  id:string; category:HistoryCategory; date:string; author:string; detail:string; requestId?:string; email?:string;
+type HistoryRecord = {
+  id:string; category:HistoryCategory; date:string; author:string; detail:string; requestId?:string; email:string;
 };
 export type Data = {
   materials: Material[]; suppliers: string[]; entries: Entry[]; shipments: Shipment[]; receipts: Receipt[];
-  conversions: Conversion[]; profiles: Profile[]; calendars: Record<string,Calendar>; publications: Publication[];
+  conversions: Conversion[]; profiles: Profile[];
   bootstrapAccount?: Pick<Profile,'email'|'name'>;
   receivedByEntry?: Record<string,number>;
   planningInvoices?: PlanningInvoice[];
-  holidays?: Holiday[];
-  pdfMaterialGroups?: PdfMaterialGroup[];
-  supplierDetails?: Record<string,SupplierDetails>;
+  holidays: Holiday[];
+  pdfMaterialGroups: PdfMaterialGroup[];
+  supplierDetails: Record<string,SupplierDetails>;
   history: HistoryRecord[];
 };
 
 export function getPdfMaterials(data:Data,groupId:string):MaterialGroupSelection|undefined {
-  const group = data.pdfMaterialGroups?.find(item=>item.id===groupId);
+  const group = data.pdfMaterialGroups.find(item=>item.id===groupId);
   if (!group) return undefined;
   const catalog = new Map(data.materials.map(material=>[material.id,material]));
   const materials = group.materialIds.flatMap(id=>catalog.get(id) ?? []);
-  return materials.length ? {materials,groupName:group.name,materialsPerPage:group.materialsPerPage ?? MAX_MATERIALS_PER_PAGE} : undefined;
+  return materials.length ? {materials,groupName:group.name,materialsPerPage:group.materialsPerPage} : undefined;
 }
 
-export function getCurrentPublication(data:Data,month:string,groupId?:string):Publication|undefined {
+export function getMonthlySchedule(data:Data,month:string,group?:MaterialGroupSelection):MonthlySchedule {
   const entries = data.entries.filter(entry=>!entry.canceled && entry.date.startsWith(month+'-'));
   const scheduledMaterials = new Set(entries.map(entry=>entry.material));
-  const selection = groupId ? getPdfMaterials(data,groupId) : {
-    materials:data.materials.filter(material=>scheduledMaterials.has(material.id))
-  };
-  if (!selection) return undefined;
-  const materialIds = new Set(selection.materials.map(material=>material.id));
-  return {id:'preview',month,date:'',calendar:getCalendar(data,month),...selection,
+  const materials = group?.materials ?? data.materials.filter(material=>scheduledMaterials.has(material.id));
+  const materialIds = new Set(materials.map(material=>material.id));
+  return {month,holidays:holidaysForMonth(data,month),materials,groupName:group?.groupName,
     entries:entries.filter(entry=>materialIds.has(entry.material))};
 }
 
 export function getSupplierDetails(data:Data,name:string) {
   const details = data.supplierDetails;
-  return details && Object.hasOwn(details,name) ? details[name] : undefined;
+  return Object.hasOwn(details,name) ? details[name] : undefined;
 }
 
 export const REGISTERED_UNITS = [
@@ -106,18 +108,6 @@ export const REGISTERED_UNITS = [
   {value:'un',label:'Unidade (un)'},
   {value:'L',label:'Litro (L)'}
 ] as const;
-
-const unitAliases = new Map<string, typeof REGISTERED_UNITS[number]['value']>([
-  ['kg','kg'], ['quilo','kg'], ['quilos','kg'], ['quilograma','kg'], ['quilogramas','kg'],
-  ['t','t'], ['ton','t'], ['tonelada','t'], ['toneladas','t'],
-  ['m³','m³'], ['m3','m³'], ['m^3','m³'], ['metro cubico','m³'], ['metros cubico','m³'], ['metros cubicos','m³'],
-  ['un','un'], ['unidade','un'], ['unidades','un'],
-  ['l','L'], ['litro','L'], ['litros','L']
-]);
-
-export function catalogUnit(unit: string) {
-  return unitAliases.get(unit.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/\s+/g,' '));
-}
 
 export function received(data: Data, id: string) {
   if (data.receivedByEntry) return Object.hasOwn(data.receivedByEntry,id) ? round(data.receivedByEntry[id]) : 0;
@@ -141,13 +131,6 @@ export function planningStatus(entry: Entry, actual: number, today: string): 'Ca
   return entry.date < today ? 'Atrasado' : 'Pendente';
 }
 
-export function isProfileActive(profile: Pick<Profile,'active'>) {
-  return profile.active !== false;
-}
-export function normalizeProfileRole(role:unknown): ProfileRole | undefined {
-  if (role === 'supplier' || role === 'carrier') return 'partner';
-  return PROFILE_ROLES.find(option=>option===role);
-}
 type ProfileIdentity = Pick<Profile,'role'> | null | undefined;
 export function canManageProfiles(profile: ProfileIdentity) {
   return profile?.role === 'admin';
@@ -184,14 +167,7 @@ export function calendarDays(month: string) {
       label: date.toLocaleDateString('pt-BR',{weekday:'long',timeZone:'UTC'})};
   });
 }
-export function listHolidays(data:Data):Holiday[] {
-  if (data.holidays) return data.holidays;
-  const legacyDates = new Set(Object.values(data.calendars).flatMap(calendar=>calendar.holidays));
-  return Array.from(legacyDates,date=>({date,description:'Feriado',active:true}));
-}
-export function getCalendar(data:Data,month:string):Calendar {
-  const settings = data.calendars[month] ?? defaultCalendar;
-  if (!data.holidays) return settings;
+export function holidaysForMonth(data:Data,month:string):string[] {
   const holidays = new Set<string>();
   for (const holiday of data.holidays) {
     if (!holiday.active) continue;
@@ -200,20 +176,13 @@ export function getCalendar(data:Data,month:string):Calendar {
     const timestamp = Date.parse(date);
     if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0,10) === date) holidays.add(date);
   }
-  return {...settings,holidays:[...holidays].sort()};
+  return [...holidays].sort();
 }
 export function isHoliday(data:Data,date:string) {
-  return getCalendar(data,date.slice(0,7)).holidays.includes(date);
+  return holidaysForMonth(data,date.slice(0,7)).includes(date);
 }
-export function workdays(month: string, calendar: Calendar) {
-  const days = calendarDays(month).filter(d => !calendar.holidays.includes(d.iso));
-  const weekdays = calendar.weekdays ?? days.filter(d => d.weekday > 0 && d.weekday < 6).length;
-  const saturdays = calendar.saturdays ?? days.filter(d => d.weekday === 6).length;
-  return { weekdays, saturdays, total: weekdays + saturdays / (2 * calendar.shifts) };
-}
-export const defaultCalendar: Calendar = {holidays: [], shifts: 3};
-export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[]};
-export const months = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[], active:true};
+const months = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 export function monthLabel(month: string) { return months[Number(month.slice(5)) - 1] + ' ' + month.slice(0,4); }
 export function fmt(value: number, digits = 3) { return value.toLocaleString('pt-BR',{maximumFractionDigits:digits}); }
 export function dateLabel(date: string) { return date.split('-').reverse().join('/'); }

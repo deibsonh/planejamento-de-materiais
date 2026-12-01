@@ -8,6 +8,7 @@ const sessionSeconds = 8 * 60 * 60;
 
 export type Credential = {hash:string; version:string; temporary:boolean};
 export type Credentials = Record<string,Credential>;
+export const bootstrapCredentialKey = 'bootstrap';
 
 export function adminEmail() {
   return (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -50,19 +51,19 @@ function signature(payload:string,version:string) {
   return sign(JSON.stringify([payload,version]));
 }
 
-export function loginCredential(email:string, credentials:Credentials, hasBootstrapAccount:boolean):Credential|undefined {
-  if (email === adminEmail() && !hasBootstrapAccount) return undefined;
-  return Object.hasOwn(credentials,email) ? credentials[email] : undefined;
+export function loginCredential(email:string, credentials:Credentials):Credential|undefined {
+  const key = email===adminEmail() ? bootstrapCredentialKey : email;
+  return Object.hasOwn(credentials,key) ? credentials[key] : undefined;
 }
 
-export function sessionVersion(email:string, credentials:Credentials, hasBootstrapAccount:boolean) {
-  const credential = loginCredential(email,credentials,hasBootstrapAccount);
+export function sessionVersion(email:string, credentials:Credentials) {
+  const credential = loginCredential(email,credentials);
   if (credential) return credential.version;
   if (email === adminEmail()) return hasPassword(process.env.ADMIN_PASSWORD) ? process.env.ADMIN_PASSWORD : undefined;
   return undefined;
 }
 
-export async function readSession(credentials:Credentials, hasBootstrapAccount:boolean) {
+export async function readSession(credentials:Credentials) {
   const token = (await cookies()).get(cookieName)?.value;
   if (!token) return null;
   const [payload,mac,extra] = token.split('.');
@@ -71,7 +72,7 @@ export async function readSession(credentials:Credentials, hasBootstrapAccount:b
   try { session = JSON.parse(Buffer.from(payload,'base64url').toString('utf8')); }
   catch { return null; }
   if (!session || typeof session.email !== 'string' || typeof session.expires !== 'number' || session.expires <= Date.now()) return null;
-  const version = sessionVersion(session.email,credentials,hasBootstrapAccount);
+  const version = sessionVersion(session.email,credentials);
   return version && equal(mac,signature(payload,version)) ? session.email : null;
 }
 

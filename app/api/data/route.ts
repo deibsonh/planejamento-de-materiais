@@ -7,24 +7,21 @@ import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfigu
 
 function visible({bootstrapAccount: _bootstrapAccount,...data}:Data,profile:Profile):Data {
   if (hasAdministrationAccess(profile)) return {...data,profiles:canManageProfiles(profile) ? data.profiles.filter(p=>!isBootstrapAdmin(p.email)) : []};
+  const restricted = {...data,supplierDetails:{},history:[],profiles:[],pdfMaterialGroups:hasPdfAccess(profile) ? data.pdfMaterialGroups : []};
   if (profile.role==='planning') {
     const totals = new Map<string,number>();
     for (const receipt of data.receipts) {
       for (const {entry,quantity} of receipt.allocations) totals.set(entry,(totals.get(entry) ?? 0)+quantity);
     }
-    return {...data,shipments:[],receipts:[],receivedByEntry:Object.fromEntries(totals),planningInvoices:planningInvoices(data.shipments,data.receipts),conversions:[],
-      supplierDetails:undefined,history:[],profiles:[],pdfMaterialGroups:undefined,publications:[]};
+    return {...restricted,shipments:[],receipts:[],receivedByEntry:Object.fromEntries(totals),
+      planningInvoices:planningInvoices(data.shipments,data.receipts),conversions:[]};
   }
-  if (hasOperationalAccess(profile)) return {...data,supplierDetails:undefined,history:[],profiles:[],pdfMaterialGroups:hasPdfAccess(profile) ? data.pdfMaterialGroups : undefined,
-    publications:hasPdfAccess(profile) ? data.publications : []};
-  const entries = data.entries.filter(e=>allowed(profile,e));
-  const shipments = data.shipments.filter(e=>allowed(profile,e));
-  return {...data,entries,shipments,receipts:data.receipts.filter(e=>allowed(profile,e)),
+  if (hasOperationalAccess(profile)) return restricted;
+  return {...restricted,entries:data.entries.filter(e=>allowed(profile,e)),
+    shipments:data.shipments.filter(e=>allowed(profile,e)),receipts:data.receipts.filter(e=>allowed(profile,e)),
     conversions:data.conversions.filter(e=>allowed(profile,e)),
     suppliers:data.suppliers.filter(s=>profile.scopes.some(p=>p.supplier===s)),
-    supplierDetails:undefined,pdfMaterialGroups:undefined,
-    materials:data.materials.filter(m=>profile.scopes.some(p=>p.material===m.id)),
-    history:[],publications:[],profiles:[]};
+    materials:data.materials.filter(m=>profile.scopes.some(p=>p.material===m.id))};
 }
 export async function GET() {
   try {

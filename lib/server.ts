@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
-import { demoProfile, isProfileActive, normalizeProfileRole, type Data, type Profile, type HistoryRecord, type HistoryCategory } from './model';
-import { initialData } from './seed';
+import { demoProfile, type Data, type Profile } from './model';
+import { demoData } from './seed';
 import { adminEmail, readSession, type Credentials } from './passwords';
 
 export const demo = process.env.VERCEL !== '1' && (process.env.DEMO_MODE === 'true' ||
@@ -37,60 +36,32 @@ export async function identify(data:Data,credentials:Credentials,allowTemporary=
     if (!selected || isBootstrapAdmin(selected)) return {...demoProfile,...data.bootstrapAccount};
     const profile = data.profiles.find(p=>p.email===selected);
     if (!profile) return {...demoProfile,...data.bootstrapAccount};
-    return isProfileActive(profile) ? profile : null;
+    return profile.active ? profile : null;
   }
-  const email = await readSession(credentials,Boolean(data.bootstrapAccount));
+  const email = await readSession(credentials);
   if (!email) return null;
-  if (isConfiguredAdmin(email)) return {email,name:'Administrador',...data.bootstrapAccount,role:'admin',scopes:[]};
+  if (isConfiguredAdmin(email)) return {email,name:'Administrador',...data.bootstrapAccount,role:'admin',scopes:[],active:true};
   if (credentials[email]?.temporary && !allowTemporary) return null;
-  return data.profiles.find(p=>p.email===email && isProfileActive(p)) || null;
+  return data.profiles.find(p=>p.email===email && p.active) ?? null;
 }
 function db() {
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEYS) throw new Error('Configure o Supabase para executar o site');
   return createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEYS,{auth:{persistSession:false,autoRefreshToken:false}});
 }
-const demoFile = '.data/planejamento.json';
-type StoredHistory = Omit<HistoryRecord,'id'|'category'> & {id?:string;category?:HistoryCategory|'Envios'|'Recebimentos'|'PDF mensal'};
-type StoredData = Omit<Data,'profiles'|'history'> & {
-  profiles:(Omit<Profile,'role'> & {role:string})[];
-  history:StoredHistory[];
-};
-function legacyHistoryCategory(detail:string):HistoryCategory {
-  if (/^(Registrou (envio|entrega)|Vinculou (os envios|as entregas))/.test(detail)) return 'Entregas';
-  if (/^Registrou (recebimento|material recebido)/.test(detail)) return 'Recebidos';
-  if (/^(Publicou programação|Atualizou calendário)/.test(detail)) return 'Relatórios';
-  if (/^(Redefiniu a senha|(?:Alterou|Cadastrou|Revogou|Desativou|Reativou) (?:o )?acesso)/.test(detail)) return 'Perfis de acesso';
-  if (/^(Alterou|Cadastrou|Excluiu|Reativou|Desativou) (material |fornecedor |conversão |feriado )/.test(detail)) return 'Cadastros';
-  if (/^(Incluiu |Cancelou |Alterou .+ → )/.test(detail)) return 'Programação';
-  return 'Outros';
+const demoFile = '.data/planejamento-v2.json';
+async function loadDemo():Promise<Data> {
+  try { return JSON.parse(await readFile(demoFile,'utf8')) as Data; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return demoData();
+  }
 }
-function normalizeWorkspace(data:StoredData):Data {
-  const occurrences = new Map<string,number>();
-  const history = data.history.map(record=>{
-    let id = record.id;
-    if (!id) {
-      const fingerprint = createHash('sha256')
-        .update(JSON.stringify([record.date,record.author,record.detail,record.email,record.requestId])).digest('hex');
-      const occurrence = (occurrences.get(fingerprint) ?? 0)+1;
-      occurrences.set(fingerprint,occurrence);
-      id = fingerprint+'-'+occurrence;
-    }
-    const category = record.category==='Envios' ? 'Entregas' : record.category==='Recebimentos' ? 'Recebidos' :
-      record.category==='PDF mensal' ? 'Relatórios' : record.category;
-    return {...record,id,category:category ?? legacyHistoryCategory(record.detail)};
-  });
-  return {...data,history,profiles:data.profiles.map(p=>({...p,role:normalizeProfileRole(p.role) ?? 'partner'}))};
-}
-async function local():Promise<StoredData> {
-  try { return JSON.parse(await readFile(demoFile,'utf8')) as StoredData; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return initialData(true); }
-}
-export async function load() {
-  if (demo) return {data:normalizeWorkspace(await local()),credentials:{} as Credentials,version:0};
+export async function load():Promise<{data:Data; credentials:Credentials; version:number}> {
+  if (demo) return {data:await loadDemo(),credentials:{},version:0};
   const {data,error} = await db().from('planning_workspace').select('payload,version').eq('id',1).single();
   if (error) throw error;
-  const {credentials={},...workspace} = (data.payload || initialData(false)) as StoredData & {credentials?:Credentials};
-  return {data:normalizeWorkspace(workspace),credentials,version:data.version as number};
+  const {credentials,...workspace} = data.payload as Data & {credentials:Credentials};
+  return {data:workspace,credentials,version:data.version};
 }
 export async function countLoginAttempt(email:string) {
   const {data,error} = await db().rpc('planning_allow_login',{account:email});

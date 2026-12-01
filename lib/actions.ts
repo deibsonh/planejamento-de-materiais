@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { allowed, canEditReceipts, canManageOperation, canManageProfiles, catalogUnit, getCalendar, getCurrentPublication, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, isHoliday, isProfileActive, listHolidays, MATERIAL_TYPES, normalizeProfileRole, dateLabel, received, round, type Data, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type SupplierDetails } from './model';
+import { allowed, canEditReceipts, canManageOperation, canManageProfiles, dateLabel, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, hasPlanningLinks, isHoliday, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, PROFILE_ROLES, received, REGISTERED_UNITS, round, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
+import { orderTypeInput } from './form-input';
 import { ForbiddenError, isBootstrapAdmin, UserError } from './server';
-import { MAX_MATERIALS_PER_PAGE } from './model';
 type Input = Record<string, unknown>;
 const textInput = z.string().trim();
 const requiredText = textInput.min(1).max(180);
@@ -39,6 +39,11 @@ function date(input:Input,key:string) {
 function month(input:Input) {
   return date({d:value(input,'month')+'-01'},'d').slice(0,7);
 }
+function readOrderType(input:Input,previous?:Entry) {
+  const result = orderTypeInput.safeParse(input.orderType);
+  need(result.success,'Selecione o tipo de pedido');
+  return result.data ?? getOrderType(previous);
+}
 function same(a:Scope,b:Scope) { return a.supplier === b.supplier && a.material === b.material; }
 function scope(data:Data,input:unknown,profile:Profile): Scope {
   const result = inputObject.safeParse(input);
@@ -48,14 +53,10 @@ function scope(data:Data,input:unknown,profile:Profile): Scope {
   need(data.suppliers.includes(item.supplier) && data.materials.some(m => m.id === item.material) && allowed(profile,item),'Selecione um fornecedor e material autorizados');
   return item;
 }
-function sameUnit(first:string,second:string) {
-  return (catalogUnit(first) ?? first) === (catalogUnit(second) ?? second);
-}
-function registeredUnit(input:Input,previous?:string) {
-  const unit = required(input,'unit','a unidade');
-  const canonical = catalogUnit(unit);
-  need(canonical || unit === previous,'Selecione uma unidade da lista');
-  return previous && sameUnit(unit,previous) ? previous : canonical ?? unit;
+function registeredUnit(input:Input) {
+  const unit = value(input,'unit');
+  need(REGISTERED_UNITS.some(option=>option.value===unit),'Selecione uma unidade da lista');
+  return unit;
 }
 function usedInOperations(data:Data,field:keyof Scope,key:string) {
   return data.entries.some(item=>item[field]===key) || data.shipments.some(item=>item[field]===key) || data.receipts.some(item=>item[field]===key);
@@ -97,12 +98,12 @@ function removeReceipt(data:Data,receipt:Receipt) {
   }
 }
 const historyCategories:Partial<Record<string,HistoryCategory>> = {
-  entry:'Programação',entryMonth:'Programação',cancel:'Programação',
+  entry:'Programação',entryMonth:'Programação',cancel:'Programação',undoCancel:'Programação',deleteEntry:'Programação',
   shipment:'Entregas',deleteShipmentLogged:'Entregas',rejectShipment:'Recebidos',undoShipmentRejection:'Recebidos',receipt:'Recebidos',deleteReceiptLogged:'Recebidos',
   material:'Cadastros',deleteMaterial:'Cadastros',supplier:'Cadastros',deleteSupplier:'Cadastros',
   conversion:'Cadastros',deleteConversion:'Cadastros',holiday:'Cadastros',setHolidayActive:'Cadastros',deleteHoliday:'Cadastros',
   profile:'Perfis de acesso',resetPassword:'Perfis de acesso',setProfileActive:'Perfis de acesso',revoke:'Perfis de acesso',
-  calendar:'Relatórios',publish:'Relatórios',pdfMaterialGroup:'Relatórios',deletePdfMaterialGroup:'Relatórios'
+  pdfMaterialGroup:'Relatórios',deletePdfMaterialGroup:'Relatórios'
 };
 export function apply(data:Data,profile:Profile,input:Input) {
   need(operationInput.safeParse(input).success,'Dados de registro inválidos');
@@ -110,7 +111,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
   const section = historyCategories[action];
   const modifyingReceipt = action==='deleteReceiptLogged' || (action==='receipt' && Boolean(value(input,'receiptId')));
   const canWriteDelivery = profile.role==='partner' || canManageOperation(profile,'Entregas');
-  if ((profileActions.has(action) && !canManageProfiles(profile)) ||
+  if (((profileActions.has(action) || action==='deleteEntry') && !canManageProfiles(profile)) ||
       (action==='clearHistory' && !hasAdministrationAccess(profile)) ||
       (modifyingReceipt && !canEditReceipts(profile)) ||
       (administrationActions.has(action) && !hasAdministrationAccess(profile)) ||
@@ -121,18 +122,13 @@ export function apply(data:Data,profile:Profile,input:Input) {
     throw new ForbiddenError('Seu perfil não pode realizar essa operação');
   }
   if (action==='clearHistory') {
-    if (input.historyIds !== undefined) {
-      const ids = z.array(z.string().min(1).max(80)).nonempty().safeParse(input.historyIds);
-      need(ids.success,'Selecione os registros do histórico a excluir');
-      const selected = new Set(ids.data);
-      data.history = data.history.filter(record=>!selected.has(record.id));
-      return true;
-    }
-    const through = value(input,'through');
-    need(Number.isFinite(Date.parse(through)) && new Date(through).toISOString()===through,'Não foi possível identificar o histórico selecionado');
-    data.history = data.history.filter(record=>record.date>through);
+    const ids = z.array(z.string().min(1).max(80)).nonempty().safeParse(input.historyIds);
+    need(ids.success,'Selecione os registros do histórico a excluir');
+    const selected = new Set(ids.data);
+    data.history = data.history.filter(record=>!selected.has(record.id));
     return true;
   }
+  need(section,'Operação inválida');
   const requestId = value(input,'requestId');
   if (requestId && data.history.some(h=>h.requestId===requestId && h.email===profile.email)) return false;
   const id = randomUUID();
@@ -144,6 +140,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const previous = data.entries.find(e => e.id === value(input,'id'));
       need(!value(input,'id') || previous,'Linha da programação não encontrada');
       need(!previous?.canceled && !previous?.closed,'Linha encerrada ou cancelada');
+      const orderType = readOrderType(input,previous);
       const quantity = round(number(input,'quantity'));
       need(quantity > 0,'Informe uma quantidade de pelo menos 0,001');
       const plannedDate = date(input,'date');
@@ -155,16 +152,17 @@ export function apply(data:Data,profile:Profile,input:Input) {
         need(same(previous,item) || !data.shipments.some(shipment=>shipment.entry===previous.id),
           'Mantenha fornecedor e material da programação vinculada à entrega');
         need(!actual || (same(previous,item) && quantity >= actual),'A programação deve preservar as baixas já registradas');
-        log = `Alterou ${previous.material} / ${previous.supplier}: ${previous.date} · ${previous.quantity} → ${item.material} / ${item.supplier}: ${plannedDate} · ${quantity}`;
-        Object.assign(previous,{...item,date:plannedDate,quantity});
+        log = `Alterou ${previous.material} / ${previous.supplier}: ${previous.date} · ${previous.quantity} · ${orderTypes[getOrderType(previous)]} → ${item.material} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
+        Object.assign(previous,{...item,date:plannedDate,quantity,orderType});
       } else {
-        data.entries.push({...item,id,date:plannedDate,quantity});
-        log = `Incluiu ${item.material} / ${item.supplier}: ${plannedDate} · ${quantity}`;
+        data.entries.push({...item,id,date:plannedDate,quantity,orderType});
+        log = `Incluiu ${item.material} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
       }
       break;
     }
     case 'entryMonth': {
       const item = scope(data,input,profile);
+      const orderType = readOrderType(input);
       const selected = month(input);
       const days = z.array(inputObject).min(1).max(31).safeParse(input.days);
       need(days.success,'Informe as quantidades dos dias do mês');
@@ -176,17 +174,34 @@ export function apply(data:Data,profile:Profile,input:Input) {
         seen.add(plannedDate);
         const quantity = round(number(fields,'quantity'));
         need(quantity > 0,'Informe uma quantidade de pelo menos 0,001');
-        return {...item,id:randomUUID(),date:plannedDate,quantity};
+        return {...item,id:randomUUID(),date:plannedDate,quantity,orderType};
       });
       data.entries.push(...entries);
-      log = `Incluiu programação de ${item.material} / ${item.supplier} em ${selected} · ${entries.length} dia(s)`;
+      log = `Incluiu programação de ${item.material} / ${item.supplier} em ${selected} · ${entries.length} dia(s) · ${orderTypes[orderType]}`;
+      break;
+    }
+    case 'deleteEntry': {
+      const entry = data.entries.find(record=>record.id===value(input,'id'));
+      need(entry,'Programação não encontrada');
+      need(entry.canceled,'Cancele a programação antes de excluí-la');
+      need(!hasPlanningLinks(data,entry.id),'A programação possui entregas ou recebimentos vinculados');
+      data.entries = data.entries.filter(record=>record!==entry);
+      log = `Excluiu programação de ${entry.material} / ${entry.supplier}: ${entry.date} · ${entry.quantity} · ${orderTypes[getOrderType(entry)]}`;
       break;
     }
     case 'cancel': {
       const entry = data.entries.find(e => e.id === value(input,'id'));
       need(entry && !entry.canceled && !entry.closed && received(data,entry.id) < entry.quantity,'Linha indisponível para cancelamento');
+      need(!hasPlanningLinks(data,entry.id),'A programação possui entregas ou recebimentos vinculados');
       entry.canceled = true;
-      log = `Cancelou ${entry.material} / ${entry.supplier}: ${entry.date} · ${entry.quantity}`;
+      log = `Cancelou ${entry.material} / ${entry.supplier}: ${entry.date} · ${entry.quantity} · ${orderTypes[getOrderType(entry)]}`;
+      break;
+    }
+    case 'undoCancel': {
+      const entry = data.entries.find(record=>record.id===value(input,'id'));
+      need(entry?.canceled,'Selecione uma programação cancelada');
+      entry.canceled = false;
+      log = `Anulou o cancelamento de ${entry.material} / ${entry.supplier}: ${entry.date} · ${entry.quantity} · ${orderTypes[getOrderType(entry)]}`;
       break;
     }
     case 'shipment': {
@@ -198,37 +213,30 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(!previous || !data.receipts.some(receipt=>receipt.shipment===key),
         'Não é possível alterar esta entrega porque existe um recebimento aprovado vinculado.');
       const item = scope(data,input,profile);
-      const entryId = previous?.entry || required(input,'entry','o pedido programado');
-      if (entryId) {
-        const entry = data.entries.find(e=>e.id===entryId);
-        need(entry && same(entry,item),'Selecione a programação correspondente à entrega');
-        if (!previous?.entry) {
-          need(!entry.canceled && !entry.closed && received(data,entry.id)<entry.quantity,
-            'A programação está indisponível para registrar uma entrega');
-        }
+      const entryId = previous?.entry ?? required(input,'entry','o pedido programado');
+      const entry = data.entries.find(e=>e.id===entryId);
+      need(entry && same(entry,item),'Selecione a programação correspondente à entrega');
+      if (!previous) {
+        need(!entry.canceled && !entry.closed && received(data,entry.id)<entry.quantity,
+          'A programação está indisponível para registrar uma entrega');
       }
       const notes = value(input,'notes');
       need(notes.length<=1000,'Informe observações com até 1.000 caracteres');
-      const enteredDate = date(input,'date');
-      const retainLegacyDates = previous?.arrival===enteredDate && !value(input,'arrival');
-      const shipment = {...previous,...item,id:previous?.id ?? id,
-        date:retainLegacyDates ? previous.date : enteredDate,
-        arrival:retainLegacyDates ? previous.arrival : value(input,'arrival') ? date(input,'arrival') : '',
-        quantity:number(input,'quantity'),unit:required(input,'unit','a unidade'),nf:value(input,'nf'),freight:value(input,'freight'),
-        notes,entry:entryId || undefined,author:previous?.author ?? author};
+      const shipment:Shipment = {...item,id:previous?.id ?? id,date:date(input,'date'),
+        quantity:number(input,'quantity'),unit:registeredUnit(input),nf:value(input,'nf'),freight:value(input,'freight'),
+        notes,entry:entryId,author:previous?.author ?? author,registeredAt:previous?.registeredAt ?? new Date().toISOString()};
       need(shipment.freight.length <= 180,'Informe um número de frete com até 180 caracteres');
-      const orderUnit = data.materials.find(m => m.id === item.material)!.unit;
-      const standardUnit = sameUnit(shipment.unit,orderUnit);
-      const conversion = standardUnit ? undefined : data.conversions.find(c=>same(c,item) && sameUnit(c.unit,shipment.unit));
       const sameMeasurement = previous && same(previous,item) && previous.unit===shipment.unit && previous.quantity===shipment.quantity;
-      const converted = sameMeasurement && previous.converted!==undefined ? previous.converted : conversion
-        ? round(conversion.operation==='divide' ? shipment.quantity/conversion.factor : shipment.quantity*conversion.factor)
-        : standardUnit ? round(shipment.quantity) : undefined;
-      need(converted===undefined || (Number.isFinite(converted) && converted > 0 && converted <= 1e10),'A quantidade convertida precisa ser válida');
-      need(!shipment.arrival || shipment.arrival >= shipment.date,'A previsão de chegada deve ser igual ou posterior à expedição');
-      const record = {...shipment,converted,registeredAt:previous ? previous.registeredAt : new Date().toISOString()};
-      data.shipments = previous ? data.shipments.map(item=>item===previous?record:item) : [...data.shipments,record];
-      log = `${previous?'Editou':'Registrou'} entrega de ${shipment.quantity} ${shipment.unit} · ${item.supplier} · ${shipment.arrival || shipment.date}`;
+      if (!sameMeasurement) {
+        const standardUnit = shipment.unit===data.materials.find(m=>m.id===item.material)!.unit;
+        const conversion = data.conversions.find(c=>same(c,item) && c.unit===shipment.unit);
+        const converted = standardUnit ? round(shipment.quantity) : conversion
+          ? round(conversion.operation==='divide' ? shipment.quantity/conversion.factor : shipment.quantity*conversion.factor)
+          : undefined;
+        need(converted===undefined || (Number.isFinite(converted) && converted > 0 && converted <= 1e10),'A quantidade convertida precisa ser válida');
+      }
+      data.shipments = previous ? data.shipments.map(item=>item===previous?shipment:item) : [...data.shipments,shipment];
+      log = `${previous?'Editou':'Registrou'} entrega de ${shipment.quantity} ${shipment.unit} · ${item.supplier} · ${shipment.date}`;
       break;
     }
     case 'deleteShipmentLogged': {
@@ -237,7 +245,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(target,'Entrega não encontrada');
       if (!allowed(profile,target)) throw new ForbiddenError('Seu perfil não pode excluir esta entrega');
       removeShipment(data,key);
-      log = `Excluiu entrega de ${target.supplier} · ${target.material} · ${dateLabel(target.arrival || target.date)}`;
+      log = `Excluiu entrega de ${target.supplier} · ${target.material} · ${dateLabel(target.date)}`;
       break;
     }
     case 'deleteReceiptLogged': {
@@ -256,7 +264,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
         rejecting ? 'Esta entrega já foi reprovada' : 'Esta entrega não está reprovada');
       need(!data.receipts.some(record=>record.shipment===shipment.id),'Esta entrega já possui um recebimento registrado');
       shipment.rejected = rejecting;
-      log = `${rejecting?'Reprovou a entrega':'Desfez a reprovação da entrega'} de ${shipment.supplier} · ${shipment.arrival || shipment.date}`;
+      log = `${rejecting?'Reprovou a entrega':'Desfez a reprovação da entrega'} de ${shipment.supplier} · ${shipment.date}`;
       break;
     }
     case 'receipt': {
@@ -267,7 +275,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const existingIndex = previous ? data.receipts.indexOf(previous) : data.receipts.length;
       const item = scope(data,input,profile);
       const material = data.materials.find(m => m.id === item.material)!;
-      const unit = required(input,'unit','a unidade');
+      const unit = registeredUnit(input);
       const retainedUnit = previous && same(previous,item) && previous.unit===unit;
       const conversion = retainedUnit ? previous.operation==='identity' ? undefined : previous :
         unit === material.unit ? undefined : data.conversions.find(c => same(c,item) && c.unit === unit);
@@ -276,20 +284,16 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const converted = round(!conversion ? quantity : conversion.operation === 'divide' ? quantity / conversion.factor : quantity * conversion.factor);
       need(Number.isFinite(converted) && converted > 0 && converted <= 1e10,'A quantidade convertida precisa ser válida');
       const approval = value(input,'approveShipment');
-      const shipment = approval || value(input,'shipment');
-      const linkedDelivery = data.shipments.find(record=>record.id===shipment && same(record,item));
-      need(!shipment || linkedDelivery,'Entrega inválida para esse recebimento');
-      need(!linkedDelivery?.rejected,'Esta entrega foi reprovada');
-      const approvedDelivery = approval ? linkedDelivery : undefined;
-      const previousDelivery = data.shipments.find(record=>record.id===previous?.shipment);
-      need(!previousDelivery?.entry || shipment===previousDelivery.id,'Mantenha a entrega vinculada ao recebimento');
-      need(!linkedDelivery?.entry || approvedDelivery || previous?.shipment===shipment,'Aprove a entrega pela lista em Recebidos');
+      const approvedDelivery = approval ? data.shipments.find(record=>record.id===approval && same(record,item)) : undefined;
+      need(!approval || approvedDelivery,'Entrega inválida para esse recebimento');
+      need(!approvedDelivery?.rejected,'Esta entrega foi reprovada');
       const freight = value(input,'freight');
       const receiptDate = date(input,'date');
+      const newShipmentId = !previous && !approvedDelivery ? randomUUID() : undefined;
+      if (approvedDelivery || newShipmentId) need(freight.length <= 180,'Informe um número de frete com até 180 caracteres');
       if (approvedDelivery) {
         need(!previous,'A aprovação deve gerar um novo recebimento');
-        need(!data.receipts.some(record=>record.shipment===shipment),'Esta entrega já possui um recebimento registrado');
-        need(freight.length <= 180,'Informe um número de frete com até 180 caracteres');
+        need(!data.receipts.some(record=>record.shipment===approval),'Esta entrega já possui um recebimento registrado');
       }
       const selectedAllocations = z.array(inputObject).nonempty().safeParse(input.allocations);
       need(selectedAllocations.success,'Escolha pelo menos uma linha para baixar');
@@ -312,25 +316,23 @@ export function apply(data:Data,profile:Profile,input:Input) {
       });
       const allocated = round(allocations.reduce((sum,a)=>sum+a.quantity,0));
       need(allocated === converted,'Distribua toda a quantidade recebida entre as linhas selecionadas');
-      const invoicedQuantity = input.invoicedQuantity === undefined ? undefined : number(input,'invoicedQuantity');
-      need(invoicedQuantity === undefined || value(input,'nf'),'Informe a nota fiscal para registrar a quantidade faturada');
-      const receipt = {...item,id:previous?.id ?? id,date:receiptDate,quantity,invoicedQuantity,unit,converted,factor:conversion?.factor || 1,
-        operation:conversion?.operation || 'identity',nf:value(input,'nf'),freight,shipment,allocations,author:previous?.author ?? author,
-        registeredAt:previous ? previous.registeredAt : new Date().toISOString()};
+      const receipt:Receipt = {...item,id:previous?.id ?? id,date:receiptDate,quantity,unit,converted,factor:conversion?.factor ?? 1,
+        operation:conversion?.operation ?? 'identity',nf:value(input,'nf'),freight,shipment:newShipmentId ?? approval,allocations,author:previous?.author ?? author,
+        registeredAt:previous?.registeredAt ?? new Date().toISOString()};
       const closingEntries = new Set(allocations.filter(allocation=>allocation.close).map(allocation=>allocation.entry));
       for (const entry of data.entries) {
         if (closingEntries.has(entry.id)) entry.closed = true;
       }
       if (approvedDelivery) {
-        const keepDates = receiptDate === (approvedDelivery.arrival || approvedDelivery.date);
-        Object.assign(approvedDelivery,{
-          quantity,unit,converted,nf:receipt.nf,freight,
-          date:keepDates ? approvedDelivery.date : receiptDate,
-          arrival:keepDates ? approvedDelivery.arrival : ''
-        });
+        Object.assign(approvedDelivery,{quantity,unit,nf:receipt.nf,freight,date:receiptDate});
+      }
+      if (newShipmentId) {
+        data.shipments.push({...item,id:newShipmentId,date:receiptDate,quantity,unit,nf:receipt.nf,freight,
+          notes:'',entry:allocations[0].entry,author,registeredAt:receipt.registeredAt});
       }
       data.receipts.splice(existingIndex,0,receipt);
       log = `${approval?'Aprovou':previous?'Editou':'Registrou'} material recebido de ${converted} ${material.unit} · ${item.supplier} · ${receipt.date}`;
+      if (newShipmentId) log += ' · Entrega criada e vinculada';
       break;
     }
     case 'material': {
@@ -340,24 +342,23 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const code = required(input,'code','o código');
       need(!data.materials.some(m=>m.id===code && m!==previous),'Já existe um material com esse código');
       const name = required(input,'name','o material');
-      const unit = registeredUnit(input,previous?.unit);
+      const unit = registeredUnit(input);
       const requestedType = value(input,'type');
-      const selectedType = MATERIAL_TYPES.find(type=>type===requestedType);
-      need(input.type === undefined || input.type === '' || selectedType,'Selecione um tipo de material válido');
-      const type = selectedType ?? previous?.type;
+      const type = MATERIAL_TYPES.find(type=>type===requestedType);
+      need(type,'Selecione um tipo de material válido');
       const material = {id:code,name,unit,type};
-      const description = `${code} · ${name} (${unit})${type ? ' · '+type : ''}`;
+      const description = `${code} · ${name} (${unit}) · ${type}`;
       if (previous) {
-        if (!sameUnit(previous.unit,unit)) {
+        if (previous.unit!==unit) {
           need(!usedInOperations(data,'material',key),'A unidade deste material está vinculada a quantidades registradas na programação, em entregas ou em recebimentos');
           need(!data.conversions.some(c=>c.material===key),'Exclua as conversões vinculadas antes de alterar a unidade do material');
         }
         renameReferences(data,'material',key,code);
-        if (key!==code && data.pdfMaterialGroups) {
+        if (key!==code) {
           data.pdfMaterialGroups = data.pdfMaterialGroups.map(group=>({...group,materialIds:group.materialIds.map(id=>id===key ? code : id)}));
         }
         data.materials = data.materials.map(m=>m===previous ? material : m);
-        log = `Alterou material ${previous.id} · ${previous.name} (${previous.unit})${previous.type ? ' · '+previous.type : ''} → ${description}`;
+        log = `Alterou material ${previous.id} · ${previous.name} (${previous.unit}) · ${previous.type} → ${description}`;
       } else {
         data.materials = [...data.materials,material];
         log = `Cadastrou material ${description}`;
@@ -370,9 +371,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(material,'Material não encontrado');
       need(!hasCatalogLinks(data,'material',key),'Este material está vinculado à programação, a entregas, recebimentos, conversões ou perfis de acesso');
       data.materials = data.materials.filter(m=>m!==material);
-      if (data.pdfMaterialGroups) {
-        data.pdfMaterialGroups = data.pdfMaterialGroups.map(group=>({...group,materialIds:group.materialIds.filter(id=>id!==key)}));
-      }
+      data.pdfMaterialGroups = data.pdfMaterialGroups.map(group=>({...group,materialIds:group.materialIds.filter(id=>id!==key)}));
       log = `Excluiu material ${material.id} · ${material.name}`;
       break;
     }
@@ -408,7 +407,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(data.suppliers.includes(key),'Fornecedor não encontrado');
       need(!hasCatalogLinks(data,'supplier',key),'Este fornecedor está vinculado à programação, a entregas, recebimentos, conversões ou perfis de acesso');
       data.suppliers = data.suppliers.filter(s=>s!==key);
-      if (data.supplierDetails) delete data.supplierDetails[key];
+      delete data.supplierDetails[key];
       log = 'Excluiu fornecedor ' + key;
       break;
     }
@@ -420,10 +419,9 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(!data.conversions.some(c=>c!==previous && same(c,item)),'Já existe uma conversão para este fornecedor e material');
       const operation = value(input,'operation');
       need(operation === 'divide' || operation === 'multiply','Selecione a operação');
-      const unit = registeredUnit(input,previous?.unit);
+      const unit = registeredUnit(input);
       const orderUnit = data.materials.find(m=>m.id===item.material)!.unit;
-      const keepingLegacyUnit = previous && same(previous,item) && previous.unit===unit && unit!==orderUnit;
-      need(!sameUnit(unit,orderUnit) || keepingLegacyUnit,'Escolha uma unidade diferente da unidade programada');
+      need(unit!==orderUnit,'Escolha uma unidade diferente da unidade programada');
       const conversion:Conversion = {...item,unit,operation,factor:number(input,'factor')};
       if (previous) {
         data.conversions = data.conversions.map(c=>c===previous ? conversion : c);
@@ -444,20 +442,20 @@ export function apply(data:Data,profile:Profile,input:Input) {
     }
     case 'profile': {
       const key = value(input,'id').toLowerCase();
-      const previous = key ? data.profiles.find(p=>p.email.trim().toLowerCase()===key) : undefined;
+      const previous = key ? data.profiles.find(p=>p.email===key) : undefined;
       need(!key || previous,'Perfil de acesso não encontrado');
       need(!isBootstrapAdmin(key),'O administrador padrão não pode ser alterado por aqui');
       const email = required(input,'email','o e-mail').toLowerCase();
       need(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),'Informe um e-mail válido');
-      need(!data.profiles.some(p=>p!==previous && p.email.trim().toLowerCase()===email),'Já existe um perfil com esse e-mail');
+      need(!data.profiles.some(p=>p!==previous && p.email===email),'Já existe um perfil com esse e-mail');
       need(!isBootstrapAdmin(email) && email!==data.bootstrapAccount?.email,'Este e-mail pertence ao administrador padrão — informe outro e-mail');
-      const role = normalizeProfileRole(value(input,'role'));
+      const role = PROFILE_ROLES.find(role=>role===input.role);
       need(role,'Selecione um tipo de acesso');
       const operational = hasOperationalAccess({role});
       const scopes = !operational && Array.isArray(input.scopes) ? input.scopes.map(item=>scope(data,item,profile)) : [];
       need(operational || scopes.length,'Selecione pelo menos uma combinação de fornecedor e material');
       const name = required(input,'name','o nome do perfil');
-      const updated:Profile = {...previous,email,name,role,scopes};
+      const updated:Profile = {email,name,role,scopes,active:previous?.active ?? true};
       if (previous) {
         data.profiles = data.profiles.map(p=>p===previous ? updated : p);
         log = key === email ? `Alterou acesso de ${email}` : `Alterou acesso de ${previous.email} para ${email}`;
@@ -479,7 +477,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(target && email!==profile.email && !isBootstrapAdmin(email),'Perfil indisponível para alterar a situação do acesso');
       const active = input.active;
       need(typeof active === 'boolean','Informe a situação do acesso');
-      if (isProfileActive(target) === active) return false;
+      if (target.active === active) return false;
       target.active = active;
       log = `${active ? 'Reativou' : 'Desativou'} o acesso de ${email}`;
       break;
@@ -493,7 +491,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
     }
     case 'holiday': {
       const key = value(input,'id');
-      const holidays = listHolidays(data);
+      const holidays = data.holidays;
       const previous = holidays.find(holiday=>holiday.date===key);
       need(!key || previous,'Feriado não encontrado');
       const annual = input.annual === 'true';
@@ -507,7 +505,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       break;
     }
     case 'setHolidayActive': {
-      const holidays = listHolidays(data);
+      const holidays = data.holidays;
       const holiday = holidays.find(item=>item.date===value(input,'id'));
       need(holiday,'Feriado não encontrado');
       const active = input.active;
@@ -518,31 +516,16 @@ export function apply(data:Data,profile:Profile,input:Input) {
       break;
     }
     case 'deleteHoliday': {
-      const holidays = listHolidays(data);
+      const holidays = data.holidays;
       const holiday = holidays.find(item=>item.date===value(input,'id'));
       need(holiday,'Feriado não encontrado');
       data.holidays = holidays.filter(item=>item!==holiday);
       log = `Excluiu feriado de ${dateLabel(holiday.date)} · ${holiday.description}`;
       break;
     }
-    case 'calendar': {
-      const selected = month(input);
-      const shifts = number(input,'shifts');
-      need(Number.isInteger(shifts) && shifts <= 24,'Informe um número inteiro de turnos entre 1 e 24');
-      const count = (key:string,max:number) => {
-        const raw = value(input,key);
-        if (!raw) return undefined;
-        const n = Number(raw);
-        need(Number.isInteger(n) && n>=0 && n<=max,'Informe uma quantidade válida de dias do mês');
-        return n;
-      };
-      data.calendars[selected] = {holidays:data.calendars[selected]?.holidays ?? [],shifts,weekdays:count('weekdays',23),saturdays:count('saturdays',5)};
-      log = 'Atualizou calendário de ' + selected;
-      break;
-    }
     case 'pdfMaterialGroup': {
       const key = value(input,'id');
-      const groups = data.pdfMaterialGroups ?? [];
+      const groups = data.pdfMaterialGroups;
       const previous = groups.find(group=>group.id===key);
       need(!key || previous,'Grupo não encontrado');
       const name = required(input,'name','o nome do grupo');
@@ -551,7 +534,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(materialIds.success && materialIds.data.every(id=>data.materials.some(material=>material.id===id)),
         'Selecione pelo menos um material cadastrado');
       const materialsPerPage = z.number().int().min(1).max(MAX_MATERIALS_PER_PAGE)
-        .safeParse(input.materialsPerPage ?? previous?.materialsPerPage ?? MAX_MATERIALS_PER_PAGE);
+        .safeParse(input.materialsPerPage);
       need(materialsPerPage.success,
         `Informe de 1 a ${MAX_MATERIALS_PER_PAGE} materiais por página`);
       const group = {id:key || id,name,materialIds:[...new Set(materialIds.data)],materialsPerPage:materialsPerPage.data};
@@ -560,24 +543,15 @@ export function apply(data:Data,profile:Profile,input:Input) {
       break;
     }
     case 'deletePdfMaterialGroup': {
-      const groups = data.pdfMaterialGroups ?? [];
+      const groups = data.pdfMaterialGroups;
       const group = groups.find(item=>item.id===value(input,'id'));
       need(group,'Grupo não encontrado');
       data.pdfMaterialGroups = groups.filter(item=>item!==group);
       log = 'Excluiu grupo de materiais ' + group.name;
       break;
     }
-    case 'publish': {
-      const selected = month(input);
-      const group = required(input,'group','o grupo de materiais');
-      const publication = getCurrentPublication(data,selected,group);
-      need(publication,'Grupo de materiais indisponível');
-      data.publications.push({...publication,id,date:new Date().toISOString()});
-      log = 'Publicou programação de ' + selected + (publication.groupName ? ' · '+publication.groupName : '');
-      break;
-    }
     default: throw new UserError('Operação inválida');
   }
-  data.history.unshift({id,category:historyCategories[action] ?? 'Outros',date:new Date().toISOString(),author,detail:log,requestId,email:profile.email});
+  data.history.unshift({id,category:section,date:new Date().toISOString(),author,detail:log,requestId,email:profile.email});
   return true;
 }

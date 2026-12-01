@@ -1,20 +1,20 @@
 import { z } from 'zod';
 import { accountInput } from './account-input';
-import { dateLabel, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, round } from './model';
+import { dateLabel, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, round, type OrderType } from './model';
 
 const required = (message:string) => z.string({error:message}).trim().min(1,message);
 const requiredText = (message:string,lengthMessage:string) => required(message).max(180,lengthMessage);
 const password = (message:string) => z.string({error:message}).min(1,message);
 const date = (message:string) => z.iso.date({error:message});
 const quantity = (message:string) => z.number({error:message}).positive(message).max(1e10,message);
-const integer = (min:number,max:number,message:string) =>
-  required(message).transform(Number).pipe(z.number({error:message}).int(message).min(min,message).max(max,message));
 const optionalText = (max:number,message:string) => z.string().max(max,message).optional();
 const unit = required('Selecione a unidade');
 const scope = z.object({
   supplier:required('Selecione um fornecedor'),
   material:required('Selecione um material')
 });
+export const orderTypeInput = z.enum(Object.keys(orderTypes) as OrderType[],{error:'Selecione o tipo de pedido'}).optional();
+const planningScope = scope.extend({orderType:orderTypeInput});
 const movement = scope.extend({
   quantity:quantity('Informe uma quantidade válida na nota fiscal'),
   unit,
@@ -40,12 +40,12 @@ export const changePasswordFormInput = z.object({
 }).refine(input=>input.password===input.confirmation,{path:['confirmation'],message:'As senhas não coincidem'});
 
 export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
-  entry:scope.extend({
+  entry:planningScope.extend({
     date:date('Informe uma data prevista válida'),
     quantity:quantity('Informe uma quantidade programada válida')
       .refine(amount=>round(amount)>=0.001,'Informe uma quantidade programada de pelo menos 0,001')
   }),
-  entryMonth:scope.extend({
+  entryMonth:planningScope.extend({
     days:z.array(z.object({date:z.iso.date(),quantity:z.unknown()}))
       .nonempty('Informe a quantidade de pelo menos um dia')
       .superRefine((days,ctx)=>{
@@ -78,13 +78,6 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
     email:z.union([z.literal(''),accountInput.shape.email],{error:'Informe um e-mail válido'}).optional(),
     contact:optionalText(180,'Informe um contato com até 180 caracteres')
   }),
-  calendar:z.object({
-    shifts:integer(1,24,'Informe um número inteiro de turnos entre 1 e 24'),
-    weekdays:z.union([z.literal(''),integer(0,23,'Informe de 0 a 23 dias de segunda a sexta')],
-      {error:'Informe de 0 a 23 dias de segunda a sexta'}).optional(),
-    saturdays:z.union([z.literal(''),integer(0,5,'Informe de 0 a 5 sábados')],
-      {error:'Informe de 0 a 5 sábados'}).optional()
-  }),
   holiday:z.object({
     annual:z.enum(['true','false'],{error:'Selecione a recorrência'}),
     date:date('Informe uma data válida para o feriado'),
@@ -99,14 +92,12 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
   resetPassword:z.object({password:temporaryPassword})
 };
 
-export function materialFormInput(allowMissingType:boolean) {
-  return z.object({
-    code:requiredText('Informe o código do material','Informe um código de material com até 180 caracteres'),
-    unit,
-    name:requiredText('Informe o nome do material','Informe um nome de material com até 180 caracteres'),
-    type:allowMissingType ? z.union([z.literal(''),materialType]) : materialType
-  });
-}
+export const materialFormInput = z.object({
+  code:requiredText('Informe o código do material','Informe um código de material com até 180 caracteres'),
+  unit,
+  name:requiredText('Informe o nome do material','Informe um nome de material com até 180 caracteres'),
+  type:materialType
+});
 
 export function profileFormInput(requirePassword:boolean) {
   return accountInput.pick({name:true,email:true}).extend({
