@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { demoProfile, type Data, type Profile } from './model';
+import { removeExpiredNotifications } from './notification-retention';
 import { demoData } from './seed';
 import { adminEmail, readSession, type Credentials } from './passwords';
 
@@ -69,7 +70,7 @@ export async function countLoginAttempt(email:string) {
   return data === true;
 }
 
-type Mutation = (data:Data,profile:Profile,credentials:Credentials) => void;
+type Mutation = (data:Data,profile:Profile,credentials:Credentials) => void | false;
 let pending = Promise.resolve();
 export async function mutate(fn:Mutation,allowTemporary=false) {
   async function execute() {
@@ -77,7 +78,8 @@ export async function mutate(fn:Mutation,allowTemporary=false) {
       const {data,version,credentials} = await load();
       const profile = await identify(data,credentials,allowTemporary);
       if (!profile) throw new UserError('Acesse sua conta para continuar');
-      fn(data,profile,credentials);
+      const expiredNotificationsRemoved = removeExpiredNotifications(data);
+      if (fn(data,profile,credentials)===false && !expiredNotificationsRemoved) return;
       if (demo) {
         await mkdir('.data',{recursive:true});
         await writeFile(demoFile+'.tmp',JSON.stringify(data),{mode:0o600});

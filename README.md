@@ -17,12 +17,14 @@ Sem Supabase configurado, o servidor de desenvolvimento apresenta dados ilustrat
 
 ## Configuração para hospedagem
 
-1. Abra o projeto Supabase e execute [supabase/setup.sql](supabase/setup.sql) no SQL Editor para inicializar o espaço de trabalho e o controle de tentativas de login.
+1. Abra o projeto Supabase e execute [supabase/setup.sql](supabase/setup.sql) no SQL Editor para inicializar o espaço de trabalho, o controle de tentativas de login e a exclusão automática de notificações com mais de 40 dias.
 2. Configure as variáveis de [.env.example](.env.example) na hospedagem. Use `ADMIN_EMAIL` e `ADMIN_PASSWORD` para definir a conta administradora. Gere `AUTH_SESSION_SECRET` com `openssl rand -hex 32` e mantenha o segredo e a chave de serviço exclusivamente no servidor. Defina `SITE_URL` com a origem HTTPS e `DEMO_MODE=false`.
 3. Na Vercel, importe o projeto como Next.js e publique. Para reproduzir o build localmente, use `npm run build` e `npm start`.
 4. Entre com a conta administradora e abra **Perfis** para cadastrar e-mails e senhas temporárias. Entregue as senhas diretamente aos titulares. Cada pessoa define a senha definitiva no primeiro acesso. Quando alguém perder a senha, use **Redefinir senha** no perfil para emitir outra temporária e invalidar as sessões anteriores. O nome, o e-mail e a senha da conta administradora podem ser alterados em **Configurações**.
 
 A base de produção começa vazia. Em **Relatórios**, selecione o mês e exporte a programação mensal, o resumo por material ou o acompanhamento da programação em PDF, imagem PNG ou CSV. Consulte o histórico para identificar inclusões, alterações, cancelamentos e lançamentos.
+
+Em ambientes já instalados, execute novamente [supabase/setup.sql](supabase/setup.sql) para ativar a limpeza de notificações a cada hora, inclusive sem usuários conectados.
 
 ## Níveis de acesso
 

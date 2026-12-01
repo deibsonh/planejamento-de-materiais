@@ -6,7 +6,9 @@ export const workspacePages = {
   relatorios:'Relatórios',
   cadastros:'Cadastros',
   perfis:'Perfis',
-  historico:'Histórico'
+  historico:'Histórico',
+  notificacoes:'Notificações',
+  'enviar-notificacoes':'Enviar notificações'
 } as const;
 
 type PageSlug = keyof typeof workspacePages;

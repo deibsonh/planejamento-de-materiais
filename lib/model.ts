@@ -1,18 +1,17 @@
 export type Scope = { supplier: string; material: string };
 export const ACCESS_LEVELS = {
-  admin:{label:'Nível 6 - Acesso completo',description:'Acesso a todas as áreas, recursos e funcionalidades, incluindo a gestão dos níveis e perfis de acesso.'},
-  manager:{label:'Nível 5 - Gestão administrativa',description:'Acesso a todas as áreas, exceto à gestão de perfis de acesso.'},
-  internal:{label:'Nível 4 - Gestão do planejamento',description:'Acesso ao painel, à programação, às entregas, aos recebimentos e aos relatórios de planejamento. As áreas administrativas são restritas.'},
-  operator:{label:'Nível 3 - Sem relatórios',description:'Acesso ao painel, à programação, às entregas e aos recebimentos. A administração e os relatórios de planejamento são restritos.'},
-  receiving:{label:'Nível 2 - Gestão de recebimentos',description:'Acesso a todos os recursos de recebimento, incluindo registro, aprovação, reprovação e consulta de baixas.'},
-  delivery:{label:'Nível 2 - Gestão de entregas',description:'Acesso a todos os recursos de gestão de entregas, incluindo registro, edição, acompanhamento e exclusão.'},
-  planning:{label:'Nível 2 - Gestão da programação',description:'Acesso a todos os recursos de programação, incluindo criação, edição, cancelamento e acompanhamento de saldos.'},
-  partner:{label:'Nível 1 - Gestão de terceiros',description:'Gerenciamento de entregas para as combinações de fornecedor e material autorizadas no perfil.'}
+  admin:{label:'Nível 6 - Acesso completo',description:'Acesso a todas as áreas, recursos e funcionalidades;'},
+  manager:{label:'Nível 5 - Administração',description:'Acesso as ferramentas administrativas, exceto a perfis;'},
+  internal:{label:'Nível 4 - Planejamento',description:'Acesso completo da plataforma, exceto a administração;'},
+  receiving:{label:'Nível 2 - Recebidos',description:'Acesso a todos os recursos de recebidos;'},
+  delivery:{label:'Nível 2 - Entregas',description:'Acesso a todos os recursos de entregas;'},
+  planning:{label:'Nível 2 - Programação',description:'Acesso a todos os recursos de programação;'},
+  partner:{label:'Nível 1 - Terceiros',description:'Criação de entregas conforme autorização do perfil.'}
 } as const;
 const specialistSections = {receiving:'Recebidos',delivery:'Entregas',planning:'Programação'} as const;
-type ProfileRole = keyof typeof ACCESS_LEVELS;
+export type ProfileRole = keyof typeof ACCESS_LEVELS;
 export const PROFILE_ROLES = Object.keys(ACCESS_LEVELS) as ProfileRole[];
-export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean };
+export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean; notificationId?:string };
 export const MATERIAL_TYPES = [
   'Cimento','Pedra','Areia','Aditivo','Sílica','Coque','CA-50','CA-60',
   'Desmoldante','Combustível','Madeira','Arruela','Outro'
@@ -62,7 +61,19 @@ export const MAX_MATERIALS_PER_PAGE = 6;
 export type MaterialGroupSelection = {materials: Material[]; groupName: string; materialsPerPage: number};
 type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage: number };
 export type MonthlySchedule = { month: string; entries: Entry[]; holidays: string[]; materials: Material[]; groupName?: string };
-export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios'] as const;
+export const NOTIFICATION_TITLE_LIMIT = 100;
+export const NOTIFICATION_MESSAGE_LIMIT = 1000;
+export type NotificationSection = typeof specialistSections[keyof typeof specialistSections];
+export type NotificationProfile = {id:string;name:string;role:ProfileRole};
+export type NotificationAudience = {type:'all'} | {type:'roles';roles:ProfileRole[]} | {type:'profiles';ids:string[]};
+type NotificationContent = {id:string;title:string;message:string;createdAt:string};
+export type InboxNotification = NotificationContent & {read:boolean;section?:NotificationSection;destination?:NotificationSection;month?:string};
+export type StoredNotification = NotificationContent & {
+  recipients:Record<string,string|null>;
+  operation?:{section:NotificationSection;scope:Scope;month:string};
+  request?:{sender:string;id:string;recipientCount?:number};
+};
+export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios','Notificações'] as const;
 export type HistoryCategory = typeof HISTORY_CATEGORIES[number];
 type HistoryRecord = {
   id:string; category:HistoryCategory; date:string; author:string; detail:string; requestId?:string; email:string;
@@ -77,6 +88,7 @@ export type Data = {
   pdfMaterialGroups: PdfMaterialGroup[];
   supplierDetails: Record<string,SupplierDetails>;
   history: HistoryRecord[];
+  notifications?: StoredNotification[];
 };
 
 export function getPdfMaterials(data:Data,groupId:string):MaterialGroupSelection|undefined {

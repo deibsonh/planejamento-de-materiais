@@ -5,7 +5,7 @@ import { apply, operationInput, profileActions } from '@/lib/actions';
 import { allowed, canManageProfiles, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, planningInvoices, type Data, type Profile } from '@/lib/model';
 import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfiguredAdmin, load, mutate, UserError } from '@/lib/server';
 
-function visible({bootstrapAccount: _bootstrapAccount,...data}:Data,profile:Profile):Data {
+function visible({bootstrapAccount: _bootstrapAccount,notifications: _notifications,...data}:Data,profile:Profile):Data {
   if (hasAdministrationAccess(profile)) return {...data,profiles:canManageProfiles(profile) ? data.profiles.filter(p=>!isBootstrapAdmin(p.email)) : []};
   const restricted = {...data,supplierDetails:{},history:[],profiles:[],pdfMaterialGroups:hasPdfAccess(profile) ? data.pdfMaterialGroups : []};
   if (profile.role==='planning') {

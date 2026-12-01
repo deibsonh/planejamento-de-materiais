@@ -43,3 +43,24 @@ returns boolean language sql security definer set search_path = '' as $$
 $$;
 revoke all on function public.planning_allow_login(text) from public, anon, authenticated;
 grant execute on function public.planning_allow_login(text) to service_role;
+
+create extension if not exists pg_cron with schema pg_catalog;
+grant usage on schema cron to postgres;
+grant all privileges on all tables in schema cron to postgres;
+
+select cron.schedule('planning-expire-notifications', '0 * * * *', $job$
+  update public.planning_workspace as workspace
+  set payload = jsonb_set(workspace.payload, '{notifications}', (
+        select coalesce(jsonb_agg(item.notification order by item.position), '[]'::jsonb)
+        from jsonb_array_elements(workspace.payload->'notifications') with ordinality as item(notification, position)
+        where (item.notification->>'createdAt')::timestamptz >= now() - interval '960 hours'
+      )),
+      version = workspace.version + 1
+  where workspace.id = 1
+    and jsonb_typeof(workspace.payload->'notifications') = 'array'
+    and exists (
+      select 1
+      from jsonb_array_elements(workspace.payload->'notifications') as item(notification)
+      where (item.notification->>'createdAt')::timestamptz < now() - interval '960 hours'
+    );
+$job$);

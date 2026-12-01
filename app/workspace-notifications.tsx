@@ -1,0 +1,289 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCheck, Mail, PackageCheck, Send, Trash2, Truck } from 'lucide-react';
+import {
+  ACCESS_LEVELS, NOTIFICATION_MESSAGE_LIMIT, NOTIFICATION_TITLE_LIMIT, PROFILE_ROLES,
+  type InboxNotification, type NotificationAudience, type NotificationProfile, type Profile
+} from '@/lib/model';
+
+type InboxPage = {
+  notifications: InboxNotification[];
+  unreadCount: number;
+  page: number;
+  pageCount: number;
+};
+
+type InboxAction =
+  | {action:'readNotification'|'unreadNotification'|'deleteNotification'; id:string}
+  | {action:'readNotifications'};
+
+type NotificationRequest = InboxAction
+  | {action:'sendNotification'; title:string; message:string; audience:NotificationAudience; requestId?:string};
+
+async function notificationRequest<T>(query:string,options:RequestInit={}):Promise<T> {
+  const response = await fetch('/api/notifications'+query,{...options,cache:'no-store'});
+  const result = await response.json().catch(()=>null);
+  if (!response.ok || !result) throw new Error(result?.error ?? 'Não foi possível acessar as notificações');
+  return result;
+}
+
+function updateNotifications<T>(input:NotificationRequest) {
+  return notificationRequest<T>('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
+}
+
+function errorMessage(error:unknown) {
+  return error instanceof Error ? error.message : 'Não foi possível concluir a operação';
+}
+
+export function useNotificationInbox(email:string|undefined,viewingInbox:boolean) {
+  const [selection,setSelection] = useState<{email:string;page:number}|null>(null);
+  const page = selection && selection.email===email ? selection.page : 1;
+  const [result,setResult] = useState<{email:string;page:number;data:InboxPage}|null>(null);
+  const [failure,setFailure] = useState<{email:string;page:number;message:string}|null>(null);
+  const refresh = useRef<(()=>Promise<void>)|null>(null);
+
+  useEffect(()=>{
+    if (!email) return;
+    const account = email;
+    let request:AbortController|undefined;
+    async function load() {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const data = await notificationRequest<InboxPage>('?page='+page,{signal:controller.signal});
+        if (controller.signal.aborted) return;
+        setResult({email:account,page:data.page,data});
+        if (data.page!==page) setSelection({email:account,page:data.page});
+        setFailure(null);
+      } catch (error) {
+        if (!controller.signal.aborted) setFailure({email:account,page,message:errorMessage(error)});
+      }
+    }
+    refresh.current = load;
+    void load();
+    const refreshVisible = () => {if (!document.hidden) void load();};
+    const timer = window.setInterval(refreshVisible,30_000);
+    document.addEventListener('visibilitychange',refreshVisible);
+    window.addEventListener('focus',refreshVisible);
+    return ()=>{
+      request?.abort();
+      refresh.current = null;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',refreshVisible);
+      window.removeEventListener('focus',refreshVisible);
+    };
+  },[email,page,viewingInbox]);
+
+  const inbox = result?.email===email ? result : null;
+  return {
+    data:inbox?.page===page ? inbox.data : undefined,
+    unreadCount:inbox?.data.unreadCount ?? 0,
+    error:failure?.email===email && failure?.page===page ? failure?.message : undefined,
+    selectPage:(nextPage:number)=>{if (email) setSelection({email,page:nextPage});},
+    refresh:useCallback(async()=>{await refresh.current?.();},[])
+  };
+}
+
+const notificationIcons = {'Programação':CalendarDays,'Entregas':Truck,'Recebidos':PackageCheck};
+const sectionActions = {'Programação':'Ver programação','Entregas':'Ver entregas','Recebidos':'Ver recebidos'};
+const dateTime = new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+const inboxAnnouncements: Record<InboxAction['action'],string> = {
+  readNotification:'Notificação marcada como lida',
+  unreadNotification:'Notificação marcada como não lida',
+  deleteNotification:'Notificação excluída da sua caixa de entrada',
+  readNotifications:'Todas as notificações foram marcadas como lidas'
+};
+
+export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnType<typeof useNotificationInbox> & {
+  onOpen:(section:NonNullable<InboxNotification['section']>,month?:string)=>void;
+}) {
+  const [pending,setPending] = useState(false);
+  const [actionError,setActionError] = useState('');
+  const [announcement,setAnnouncement] = useState('');
+  async function changeInbox(input:InboxAction) {
+    if (pending) return;
+    setPending(true);
+    setActionError('');
+    setAnnouncement('');
+    try {
+      await updateNotifications(input);
+      await refresh();
+      setAnnouncement(inboxAnnouncements[input.action]);
+    } catch (error) {
+      setActionError(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <section className="panel notification-inbox" aria-labelledby="inbox-title">
+    <div className="panel-heading">
+      <div><h2 id="inbox-title">Caixa de entrada</h2>
+        {data && <p>{data.unreadCount} {data.unreadCount===1 ? 'não lida' : 'não lidas'}</p>}
+      </div>
+      {Boolean(data?.unreadCount) && <button className="button" type="button" disabled={pending} onClick={()=>void changeInbox({action:'readNotifications'})}>
+        <CheckCheck size={16} aria-hidden="true"/> Marcar todas como lidas
+      </button>}
+    </div>
+    {actionError && <p className="notification-feedback" role="alert">{actionError}</p>}
+    <span className="visually-hidden" role="status">{announcement}</span>
+    {error && <div className="panel-body notification-feedback" role="alert">
+      <p>{error}</p><button className="button" type="button" onClick={()=>void refresh()}>Tentar novamente</button>
+    </div>}
+    {!data && !error && <p className="panel-body" role="status">Carregando notificações…</p>}
+    {data?.notifications.length===0 && <div className="panel-body notification-empty">
+      <span className="notification-symbol"><Bell size={22} aria-hidden="true"/></span>
+      <p>Nenhuma notificação recebida</p>
+    </div>}
+    {data && data.notifications.length>0 && <ul className="notification-list">
+      {data.notifications.map(item=>{
+        const section = item.section;
+        const destination = item.destination ?? section;
+        const Icon = section ? notificationIcons[section] : BellRing;
+        const ReadIcon = item.read ? Mail : Check;
+        const readLabel = item.read ? 'Marcar como não lida' : 'Marcar como lida';
+        return <li key={item.id} className={item.read ? undefined : 'notification-unread'}>
+          <span className="notification-symbol"><Icon size={19} aria-hidden="true"/></span>
+          <div className="notification-content">
+            <header><h3>{item.title}</h3>{!item.read && <span className="notification-new">Não lida</span>}</header>
+            <p>{item.message}</p>
+            <footer><time dateTime={item.createdAt}>{dateTime.format(new Date(item.createdAt))}</time>
+              {destination && <button type="button" className="text-button" onClick={()=>onOpen(destination,item.month)}>
+                {sectionActions[destination]} <ArrowRight size={13} aria-hidden="true"/>
+              </button>}
+            </footer>
+          </div>
+          <div className="notification-actions">
+            <button className="button" type="button" disabled={pending} aria-label={`${readLabel} a notificação ${item.title}`}
+              onClick={()=>void changeInbox({action:item.read ? 'unreadNotification' : 'readNotification',id:item.id})}>
+              <ReadIcon size={15} aria-hidden="true"/> {readLabel}
+            </button>
+            <button className="button notification-delete" type="button" disabled={pending} aria-label={`Excluir a notificação ${item.title}`}
+              onClick={()=>void changeInbox({action:'deleteNotification',id:item.id})}>
+              <Trash2 size={15} aria-hidden="true"/> Excluir
+            </button>
+          </div>
+        </li>;
+      })}
+    </ul>}
+    {data && data.pageCount>1 && <nav className="catalog-pagination" aria-label="Paginação de notificações">
+      <button className="button" type="button" disabled={data.page===1 || pending} onClick={()=>selectPage(data.page-1)}>Anterior</button>
+      <span>Página {data.page} de {data.pageCount}</span>
+      <button className="button" type="button" disabled={data.page===data.pageCount || pending} onClick={()=>selectPage(data.page+1)}>Próxima</button>
+    </nav>}
+  </section>;
+}
+
+const audienceOptions = {
+  all:'Todos os perfis ativos',
+  roles:'Níveis de acesso',
+  profiles:'Perfis específicos'
+} as const;
+
+export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>void}) {
+  const [mode,setMode] = useState<NotificationAudience['type']>('all');
+  const [profiles,setProfiles] = useState<NotificationProfile[]|null>(null);
+  const [selectedProfiles,setSelectedProfiles] = useState<string[]>([]);
+  const [profilesError,setProfilesError] = useState('');
+  const [profilesAttempt,setProfilesAttempt] = useState(0);
+  const [pending,setPending] = useState(false);
+  const [failure,setFailure] = useState('');
+  const lastRequest = useRef<{payload:string;id?:string}|null>(null);
+  const needsProfiles = mode==='profiles' && profiles===null;
+
+  useEffect(()=>{
+    if (!needsProfiles) return;
+    const controller = new AbortController();
+    setProfilesError('');
+    notificationRequest<{profiles:NotificationProfile[]}>('?recipients=1',{signal:controller.signal})
+      .then(result=>{
+        if (controller.signal.aborted) return;
+        setProfiles(result.profiles);
+        const activeIds = new Set(result.profiles.map(profile=>profile.id));
+        setSelectedProfiles(ids=>ids.filter(id=>activeIds.has(id)));
+      })
+      .catch(error=>{if (!controller.signal.aborted) setProfilesError(errorMessage(error));});
+    return ()=>controller.abort();
+  },[needsProfiles,profilesAttempt]);
+
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    const title = String(formData.get('title') ?? '').trim();
+    const message = String(formData.get('message') ?? '').trim();
+    const roles = formData.getAll('roles') as Profile['role'][];
+    const ids = formData.getAll('profiles') as string[];
+    if (!title || !message) {
+      setFailure('Informe o título e a mensagem');
+      return;
+    }
+    if ((mode==='roles' && !roles.length) || (mode==='profiles' && !ids.length)) {
+      setFailure('Selecione pelo menos um destinatário');
+      return;
+    }
+    const audience:NotificationAudience = mode==='all' ? {type:'all'} : mode==='roles' ? {type:'roles',roles} : {type:'profiles',ids};
+    const details = {title,message,audience};
+    const payload = JSON.stringify(details);
+    if (lastRequest.current?.payload!==payload) lastRequest.current = {payload,id:globalThis.crypto?.randomUUID?.()};
+    setFailure('');
+    setPending(true);
+    try {
+      const result = await updateNotifications<{recipientCount:number}>({action:'sendNotification',...details,requestId:lastRequest.current.id});
+      lastRequest.current = null;
+      form.reset();
+      setMode('all');
+      setSelectedProfiles([]);
+      onSent(result.recipientCount);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <section className="panel notification-compose" aria-labelledby="compose-title">
+    <div className="panel-heading"><h2 id="compose-title">Nova notificação</h2></div>
+    <form className="form-content" onSubmit={submit} onChange={()=>setFailure('')}>
+      <fieldset className="notification-fields" disabled={pending}>
+        <label>Título<input name="title" required maxLength={NOTIFICATION_TITLE_LIMIT}/></label>
+        <label>Mensagem<textarea name="message" rows={5} required maxLength={NOTIFICATION_MESSAGE_LIMIT}/></label>
+        <fieldset className="notification-recipients">
+          <legend>Destinatários</legend>
+          <div className="notification-audience">{Object.entries(audienceOptions).map(([value,label])=>
+            <label key={value}><input type="radio" name="audience" value={value} checked={mode===value}
+              onChange={()=>setMode(value as NotificationAudience['type'])}/>{label}</label>)}</div>
+          {mode==='roles' && <div className="notification-options" role="group" aria-label="Selecionar níveis de acesso">
+            {PROFILE_ROLES.map(role=><label key={role}><input name="roles" type="checkbox" value={role}/>{ACCESS_LEVELS[role].label}</label>)}
+          </div>}
+          {mode==='profiles' && <>
+            {profilesError ? <div className="notification-feedback" role="alert">
+              <p>{profilesError}</p><button className="button" type="button" onClick={()=>setProfilesAttempt(attempt=>attempt+1)}>Tentar novamente</button>
+            </div> : !profiles ? <p className="info" role="status">Carregando perfis…</p> : null}
+            {profiles?.length===0 && <p className="info">Nenhum perfil ativo disponível</p>}
+            {profiles && profiles.length>0 && <div className="notification-options notification-profiles" role="group" aria-label="Selecionar perfis">
+              {profiles.map(({id,name,role})=><label key={id}><input name="profiles" type="checkbox" value={id}
+                checked={selectedProfiles.includes(id)} onChange={event=>{
+                  const checked = event.currentTarget.checked;
+                  setSelectedProfiles(ids=>checked ? [...ids,id] : ids.filter(selected=>selected!==id));
+                }}/>
+                <span>{name}<small>{ACCESS_LEVELS[role].label}</small></span>
+              </label>)}
+            </div>}
+            {profiles && <button className="text-button notification-submit" type="button" onClick={()=>{
+              setProfiles(null);
+              setFailure('');
+            }}>Atualizar lista de perfis</button>}
+          </>}
+        </fieldset>
+        {failure && <p className="notification-feedback" role="alert">{failure}</p>}
+        <button className="button primary notification-submit" type="submit" disabled={needsProfiles || mode==='profiles' && !profiles?.length}>
+          <Send size={16} aria-hidden="true"/> {pending ? 'Enviando…' : 'Enviar notificação'}
+        </button>
+      </fieldset>
+    </form>
+  </section>;
+}

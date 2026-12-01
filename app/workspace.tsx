@@ -10,6 +10,7 @@ import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
 import { OperationForm, type Operation } from './workspace-forms';
+import { NotificationComposer, NotificationInbox, useNotificationInbox } from './workspace-notifications';
 import { getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
 
 const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
@@ -28,14 +29,17 @@ const planningMenu = [
   {label:'Dashboard',icon:LayoutDashboard},{label:'Programação',icon:CalendarDays},{label:'Entregas',icon:Truck},
   {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
-const administrationMenu = [
-  {label:'Cadastros',icon:Settings2},{label:'Perfis',icon:Users},{label:'Histórico',icon:History}
-] as const;
+const administrationMenu: {section:Tab;label?:string;icon:LucideIcon}[] = [
+  {section:'Cadastros',icon:Settings2},{section:'Enviar notificações',label:'Notificações',icon:Bell},
+  {section:'Perfis',icon:Users},{section:'Histórico',icon:History}
+];
 function assignedTab(profile:Profile|null|undefined) {
   return profile?.role==='partner' ? 'Entregas' : specialistSection(profile);
 }
 function canViewTab(tab:Tab,{profile,canManageProfiles}:State) {
   if (!profile) return false;
+  if (tab==='Notificações') return true;
+  if (tab==='Enviar notificações') return hasAdministrationAccess(profile);
   const assigned = assignedTab(profile);
   if (assigned) return tab===assigned;
   if (tab==='Perfis') return canManageProfiles;
@@ -51,7 +55,9 @@ const panelDescriptions: Record<Tab,string> = {
   'Relatórios':'Consulte e exporte os dados do mês selecionado',
   'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados',
   'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
-  'Histórico':'Consulte quem fez cada alteração no planejamento'
+  'Histórico':'Consulte quem fez cada alteração no planejamento',
+  'Notificações':'Acompanhe as novidades do planejamento e os comunicados da administração',
+  'Enviar notificações':'Envie comunicados no sistema para os perfis de acesso selecionados'
 };
 const blank = '—';
 const reportFormats = [
@@ -235,6 +241,7 @@ export default function Workspace() {
   const [account,setAccount] = useState(false);
   const [mobile,setMobile] = useState(false);
   const [accessPending,setAccessPending] = useState(false);
+  const notifications = useNotificationInbox(state?.data ? state.profile?.email : undefined,tab==='Notificações');
   const recoveryDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     setFilter('');
@@ -266,6 +273,7 @@ export default function Workspace() {
     const response = await fetch(input.action==='accountSettings' ? '/api/account' : '/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
+    void notifications.refresh();
     await reload();
     if (input.action==='deletePdfMaterialGroup' && input.id===reportGroupId) setReportGroupId('');
     if (input.action==='accountSettings') {
@@ -300,6 +308,16 @@ export default function Workspace() {
   }
 
   function go(next:Tab) {router.push(workspacePath(next));}
+  async function openNotification(section:Tab,notificationMonth?:string) {
+    try {
+      await reload();
+      if (notificationMonth) setMonth(notificationMonth);
+      go(section);
+    } catch (error) {
+      setToast({type:'error',title:'Não foi possível abrir a notificação',
+        description:error instanceof Error ? error.message : 'Tente novamente'});
+    }
+  }
   async function access(email:string,password?:string) {
     const response = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
     const result = await response.json();
@@ -415,7 +433,7 @@ export default function Workspace() {
   const canReceive = canManageOperation(profile,'Recebidos');
   const canChangeReceipts = canEditReceipts(profile);
   const visiblePlanningMenu = planningMenu.filter(({label})=>canViewTab(label,state));
-  const visibleAdministrationMenu = administrationMenu.filter(({label})=>canViewTab(label,state));
+  const visibleAdministrationMenu = administrationMenu.filter(({section})=>canViewTab(section,state));
   const materials = new Map(data.materials.map(m=>[m.id,m]));
   const reportGroups = data.pdfMaterialGroups;
   const reportGroup = reportGroups.find(group=>group.id===reportGroupId);
@@ -552,7 +570,7 @@ export default function Workspace() {
     <aside className={'sidebar '+(mobile?'mobile-open':'')}>
       <span className="app-title"><AppName/></span>
       <div className="nav"><p>PLANEJAMENTO</p>{visiblePlanningMenu.map(({label,icon:Icon})=><Link key={label} href={workspacePath(label)} aria-current={tab===label?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}
-        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({label,icon:Icon})=><Link key={label} href={workspacePath(label)} aria-current={tab===label?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}</>}
+        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({section,label=section,icon:Icon})=><Link key={section} href={workspacePath(section)} aria-current={tab===section?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}</>}
       </div>
       <div className="sidebar-bottom">
         <div className="account-wrap">
@@ -569,6 +587,13 @@ export default function Workspace() {
     <div>
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Abrir navegação" onClick={()=>setMobile(true)}><Menu size={20}/></button><span>Planejamento</span><ChevronRight size={14}/><strong>{tab}</strong></div><div className="top-actions">
         {state.demo && <span className="environment"><i/> Demonstração</span>}
+        <Link className="icon-button notification-bell" href={workspacePath('Notificações')}
+          aria-current={tab==='Notificações' ? 'page' : undefined}
+          aria-label={notifications.unreadCount ? `Notificações, ${notifications.unreadCount} não ${notifications.unreadCount===1?'lida':'lidas'}` : 'Notificações'}
+          title="Notificações">
+          <Bell size={20} aria-hidden="true"/>
+          {notifications.unreadCount>0 && <span aria-hidden="true">{notifications.unreadCount>99 ? '99+' : notifications.unreadCount}</span>}
+        </Link>
       </div></header>
       <main className="content">
         <div className="page-heading"><div><h1>{tab}</h1><p>{panelDescriptions[tab]}</p></div>
@@ -580,6 +605,13 @@ export default function Workspace() {
             {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>
         </div>
+        {tab==='Notificações' && <NotificationInbox key={profile.email} {...notifications} onOpen={openNotification}/>}
+        {tab==='Enviar notificações' && <NotificationComposer key={profile.email} onSent={recipientCount=>{
+          void notifications.refresh();
+          setToast({type:'success',title:'Notificação enviada',description:recipientCount===1
+            ? 'O comunicado foi enviado para 1 perfil'
+            : `O comunicado foi enviado para ${recipientCount} perfis`});
+        }}/>}
         {tab==='Dashboard' && <>
           <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO DO MÊS</span><h2>{monthLabel(month)}</h2><p>{pendingCount ? `${pendingCount} ${pendingCount===1 ? 'programação' : 'programações'} com situação em andamento` : 'Nenhuma programação pendente neste mês'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
           <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon})=><article key={label} className="metric"><span className="metric-icon"><Icon size={19} aria-hidden="true"/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
