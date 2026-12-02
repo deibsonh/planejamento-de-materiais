@@ -1,17 +1,17 @@
 export type Scope = { supplier: string; material: string };
 export const ACCESS_LEVELS = {
-  admin:{label:'Nível 6 - Acesso completo',description:'Acesso a todas as áreas, recursos e funcionalidades;'},
-  manager:{label:'Nível 5 - Administração',description:'Acesso as ferramentas administrativas, exceto a perfis;'},
-  internal:{label:'Nível 4 - Planejamento',description:'Acesso completo da plataforma, exceto a administração;'},
-  receiving:{label:'Nível 2 - Recebidos',description:'Acesso a todos os recursos de recebidos;'},
-  delivery:{label:'Nível 2 - Entregas',description:'Acesso a todos os recursos de entregas;'},
-  planning:{label:'Nível 2 - Programação',description:'Acesso a todos os recursos de programação;'},
-  partner:{label:'Nível 1 - Terceiros',description:'Criação de entregas conforme autorização do perfil.'}
+  admin:{label:'Nível 5 - Acesso completo',description:'Acesso a todas as áreas e permissão exclusiva para excluir programações.'},
+  manager:{label:'Nível 4 - Administração',description:'Operações de planejamento, cadastros e envio de notificações manuais. Perfis, histórico e exclusão de programações são exclusivos do nível 5.'},
+  internal:{label:'Nível 3 - Planejamento',description:'Operações em todas as páginas de planejamento, incluindo relatórios. A exclusão de programações requer nível 5.'},
+  receiving:{label:'Nível 2 - Recebidos',description:'Operações em Recebidos e consulta às demais páginas de planejamento.'},
+  delivery:{label:'Nível 2 - Entregas',description:'Operações em Entregas e consulta às demais páginas de planejamento.'},
+  planning:{label:'Nível 2 - Programação',description:'Operações em Programação e consulta às demais páginas de planejamento. A exclusão requer nível 5.'},
+  partner:{label:'Nível 1 - Terceiros',description:'Operações em Entregas para os pares de fornecedor e material autorizados e consulta às demais páginas de planejamento.'}
 } as const;
 const specialistSections = {receiving:'Recebidos',delivery:'Entregas',planning:'Programação'} as const;
 export type ProfileRole = keyof typeof ACCESS_LEVELS;
 export const PROFILE_ROLES = Object.keys(ACCESS_LEVELS) as ProfileRole[];
-export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean; notificationId?:string };
+export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean; notificationId:string };
 export const MATERIAL_TYPES = [
   'Cimento','Pedra','Areia','Aditivo','Sílica','Coque','CA-50','CA-60',
   'Desmoldante','Combustível','Madeira','Arruela','Outro'
@@ -21,22 +21,21 @@ export type Material = { id: string; name: string; unit: string; type: MaterialT
 export type SupplierDetails = { code: string; responsible: string; email: string; contact: string };
 export const orderTypes = {normal:'Normal',extra:'Extra',monthly:'Mensal',urgent:'Urgente'} as const;
 export type OrderType = keyof typeof orderTypes;
-export type Entry = Scope & { id: string; date: string; quantity: number; orderType?: OrderType; canceled?: boolean; closed?: boolean };
+export type Entry = Scope & { id: string; date: string; quantity: number; orderType: OrderType; canceled?: boolean; closed?: boolean };
 export function getOrderType(entry?: Pick<Entry,'orderType'>): OrderType {
   return entry?.orderType ?? 'normal';
 }
-export function hasPlanningLinks(data: Pick<Data,'shipments'|'receipts'>, entryId: string) {
+export function hasPlanningLinks(data: Pick<PlanningData,'shipments'|'receipts'>, entryId: string) {
   return data.shipments.some(shipment=>shipment.entry===entryId) ||
     data.receipts.some(receipt=>receipt.allocations.some(allocation=>allocation.entry===entryId));
 }
-export type Shipment = Scope & { id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; entry: string; rejected?: boolean; registeredAt: string };
+export type Shipment = Scope & { id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; creatorId:string; entry: string; rejected?: boolean; separateForZeroing?: boolean; registeredAt: string };
 type PlanningInvoice = Pick<Shipment,'id'|'quantity'|'unit'|'nf'|'freight'|'notes'> & {
   entry:string; date:string; allocatedQuantity?:number;
 };
 export function planningInvoices(shipments: Shipment[], receipts: Receipt[]): PlanningInvoice[] {
   const allocationsByShipment = new Map<string,Map<string,number>>();
   for (const receipt of receipts) {
-    if (!receipt.shipment) continue;
     const allocations = allocationsByShipment.get(receipt.shipment) ?? new Map<string,number>();
     for (const {entry,quantity} of receipt.allocations) {
       if (quantity>0) allocations.set(entry,(allocations.get(entry) ?? 0)+quantity);
@@ -54,15 +53,15 @@ export function planningInvoices(shipments: Shipment[], receipts: Receipt[]): Pl
 }
 export type Allocation = { entry: string; quantity: number; close: boolean; balanceBefore: number };
 type ConversionOperation = 'divide' | 'multiply';
-export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: ConversionOperation | 'identity'; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string; registeredAt: string };
+export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: ConversionOperation | 'identity'; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string };
 export type Conversion = Scope & { unit: string; factor: number; operation: ConversionOperation };
 export type Holiday = {date:string; description:string; active:boolean; annual:boolean};
 export const MAX_MATERIALS_PER_PAGE = 6;
 export type MaterialGroupSelection = {materials: Material[]; groupName: string; materialsPerPage: number};
 type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage: number };
 export type MonthlySchedule = { month: string; entries: Entry[]; holidays: string[]; materials: Material[]; groupName?: string };
-export const NOTIFICATION_TITLE_LIMIT = 100;
-export const NOTIFICATION_MESSAGE_LIMIT = 1000;
+export const NOTIFICATION_TITLE_LIMIT = 60;
+export const NOTIFICATION_MESSAGE_LIMIT = 500;
 export type NotificationSection = typeof specialistSections[keyof typeof specialistSections];
 export type NotificationProfile = {id:string;name:string;role:ProfileRole};
 export type NotificationAudience = {type:'all'} | {type:'roles';roles:ProfileRole[]} | {type:'profiles';ids:string[]};
@@ -70,28 +69,28 @@ type NotificationContent = {id:string;title:string;message:string;createdAt:stri
 export type InboxNotification = NotificationContent & {read:boolean;section?:NotificationSection;destination?:NotificationSection;month?:string};
 export type StoredNotification = NotificationContent & {
   recipients:Record<string,string|null>;
-  operation?:{section:NotificationSection;scope:Scope;month:string};
-  request?:{sender:string;id:string;recipientCount?:number};
+  operation?:{section:'Programação'|'Entregas';scope:Scope;month:string};
+  request?:{sender:string;id:string;recipientCount:number};
 };
 export const HISTORY_CATEGORIES = ['Programação','Entregas','Recebidos','Cadastros','Perfis de acesso','Relatórios','Notificações'] as const;
 export type HistoryCategory = typeof HISTORY_CATEGORIES[number];
 type HistoryRecord = {
   id:string; category:HistoryCategory; date:string; author:string; detail:string; requestId?:string; email:string;
 };
-export type Data = {
+export type PlanningData = {
   materials: Material[]; suppliers: string[]; entries: Entry[]; shipments: Shipment[]; receipts: Receipt[];
   conversions: Conversion[]; profiles: Profile[];
-  bootstrapAccount?: Pick<Profile,'email'|'name'>;
-  receivedByEntry?: Record<string,number>;
-  planningInvoices?: PlanningInvoice[];
   holidays: Holiday[];
   pdfMaterialGroups: PdfMaterialGroup[];
   supplierDetails: Record<string,SupplierDetails>;
   history: HistoryRecord[];
-  notifications?: StoredNotification[];
+};
+export type Data = PlanningData & {
+  bootstrapAccount?: Pick<Profile,'email'|'name'>;
+  notifications: StoredNotification[];
 };
 
-export function getPdfMaterials(data:Data,groupId:string):MaterialGroupSelection|undefined {
+export function getPdfMaterials(data:PlanningData,groupId:string):MaterialGroupSelection|undefined {
   const group = data.pdfMaterialGroups.find(item=>item.id===groupId);
   if (!group) return undefined;
   const catalog = new Map(data.materials.map(material=>[material.id,material]));
@@ -99,7 +98,7 @@ export function getPdfMaterials(data:Data,groupId:string):MaterialGroupSelection
   return materials.length ? {materials,groupName:group.name,materialsPerPage:group.materialsPerPage} : undefined;
 }
 
-export function getMonthlySchedule(data:Data,month:string,group?:MaterialGroupSelection):MonthlySchedule {
+export function getMonthlySchedule(data:PlanningData,month:string,group?:MaterialGroupSelection):MonthlySchedule {
   const entries = data.entries.filter(entry=>!entry.canceled && entry.date.startsWith(month+'-'));
   const scheduledMaterials = new Set(entries.map(entry=>entry.material));
   const materials = group?.materials ?? data.materials.filter(material=>scheduledMaterials.has(material.id));
@@ -108,7 +107,7 @@ export function getMonthlySchedule(data:Data,month:string,group?:MaterialGroupSe
     entries:entries.filter(entry=>materialIds.has(entry.material))};
 }
 
-export function getSupplierDetails(data:Data,name:string) {
+export function getSupplierDetails(data:PlanningData,name:string) {
   const details = data.supplierDetails;
   return Object.hasOwn(details,name) ? details[name] : undefined;
 }
@@ -121,8 +120,7 @@ export const REGISTERED_UNITS = [
   {value:'L',label:'Litro (L)'}
 ] as const;
 
-export function received(data: Data, id: string) {
-  if (data.receivedByEntry) return Object.hasOwn(data.receivedByEntry,id) ? round(data.receivedByEntry[id]) : 0;
+export function received(data: PlanningData, id: string) {
   return round(data.receipts.flatMap(r => r.allocations).filter(a => a.entry === id).reduce((sum, a) => sum + a.quantity, 0));
 }
 export function round(value: number) { return Math.round((value + Number.EPSILON) * 1000) / 1000; }
@@ -150,25 +148,34 @@ export function canManageProfiles(profile: ProfileIdentity) {
 export function hasAdministrationAccess(profile: ProfileIdentity) {
   return canManageProfiles(profile) || profile?.role === 'manager';
 }
-export function canEditReceipts(profile: ProfileIdentity) {
-  return hasAdministrationAccess(profile) || profile?.role === 'receiving';
-}
-export function hasPdfAccess(profile: ProfileIdentity) {
-  return hasAdministrationAccess(profile) || profile?.role === 'internal';
+export function canManageReportGroups(profile: ProfileIdentity) {
+  return canManageOperation(profile,'Recebidos');
 }
 export function hasOperationalAccess(profile: ProfileIdentity) {
   return Boolean(profile && profile.role !== 'partner');
 }
-export function specialistSection(profile: ProfileIdentity) {
+function specialistSection(profile: ProfileIdentity) {
   return profile && Object.hasOwn(specialistSections,profile.role)
     ? specialistSections[profile.role as keyof typeof specialistSections] : undefined;
 }
 export function canManageOperation(profile: ProfileIdentity, section: typeof specialistSections[keyof typeof specialistSections]) {
+  if (profile?.role === 'partner') return section === 'Entregas';
   const assigned = specialistSection(profile);
   return assigned ? assigned===section : hasOperationalAccess(profile);
 }
 export function allowed(profile: Profile, item: Scope) {
   return hasOperationalAccess(profile) || profile.scopes.some(s => s.material === item.material && s.supplier === item.supplier);
+}
+export function scopePlanningData(data: PlanningData, profile: Profile): PlanningData {
+  if (hasOperationalAccess(profile)) return data;
+  const materialIds = new Set(profile.scopes.map(scope=>scope.material));
+  return {...data,
+    entries:data.entries.filter(entry=>allowed(profile,entry)),
+    shipments:data.shipments.filter(shipment=>allowed(profile,shipment)),
+    receipts:data.receipts.filter(receipt=>allowed(profile,receipt)),
+    conversions:data.conversions.filter(conversion=>allowed(profile,conversion)),
+    suppliers:data.suppliers.filter(supplier=>profile.scopes.some(scope=>scope.supplier===supplier)),
+    materials:data.materials.filter(material=>materialIds.has(material.id))};
 }
 export function calendarDays(month: string) {
   const [year, m] = month.split('-').map(Number);
@@ -179,7 +186,7 @@ export function calendarDays(month: string) {
       label: date.toLocaleDateString('pt-BR',{weekday:'long',timeZone:'UTC'})};
   });
 }
-export function holidaysForMonth(data:Data,month:string):string[] {
+export function holidaysForMonth(data:PlanningData,month:string):string[] {
   const holidays = new Set<string>();
   for (const holiday of data.holidays) {
     if (!holiday.active) continue;
@@ -190,12 +197,16 @@ export function holidaysForMonth(data:Data,month:string):string[] {
   }
   return [...holidays].sort();
 }
-export function isHoliday(data:Data,date:string) {
+export function isHoliday(data:PlanningData,date:string) {
   return holidaysForMonth(data,date.slice(0,7)).includes(date);
 }
-export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[], active:true};
+export const bootstrapNotificationId = 'bootstrap';
+export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[], active:true, notificationId:bootstrapNotificationId};
 const months = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 export function monthLabel(month: string) { return months[Number(month.slice(5)) - 1] + ' ' + month.slice(0,4); }
 export function fmt(value: number, digits = 3) { return value.toLocaleString('pt-BR',{maximumFractionDigits:digits}); }
+export function formatCode(code:string) {
+  return /^\d+$/.test(code) ? code.replace(/\B(?=(?:\d{3})+$)/g,'.') : code;
+}
 export function dateLabel(date: string) { return date.split('-').reverse().join('/'); }
 export function currentMonth() { return new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo', year:'numeric',month:'2-digit'}).format(new Date()); }

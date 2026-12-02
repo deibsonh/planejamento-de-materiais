@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
 import { REPORTS, serializeReportCsv } from './reports';
 import { xmlText } from './report-render';
-import { calendarDays, dateLabel, fmt, monthLabel, type MonthlySchedule } from './model';
+import { calendarDays, dateLabel, fmt, formatCode, monthLabel, type MonthlySchedule } from './model';
 
 function abbreviate(doc: jsPDF, text: string, width: number) {
   if (doc.getTextWidth(text) <= width) return text;
@@ -44,7 +44,7 @@ export function createMonthlyCsv(schedule: MonthlySchedule) {
   const { title, subtitle, days, holidays, columns, values } = monthlyCalendar(schedule);
   const scheduled = days.flatMap((day, dayIndex) => columns.flatMap((material, columnIndex) =>
     values[dayIndex][columnIndex].map(([supplier, quantity]) => [
-      dateLabel(day.iso), day.label, material.id, material.name.toUpperCase(), quantity,
+      dateLabel(day.iso), day.label, formatCode(material.id), material.name.toUpperCase(), quantity,
       material.unit.replaceAll('³', '3'), supplier
     ])
   ));
@@ -116,7 +116,7 @@ function drawCalendar(calendar: ReturnType<typeof monthlyCalendar>, doc: jsPDF, 
     doc.setFont('helvetica', 'bold');
     centered(headings[index], index, 25.6, 8, '#ffffff');
     doc.setFont('helvetica', 'normal');
-    centered('CÓDIGO ' + material.id, index, 29.4, 7, '#f0f1f2');
+    centered('CÓDIGO ' + formatCode(material.id), index, 29.4, 7, '#f0f1f2');
   });
 
   let y = bodyTop;

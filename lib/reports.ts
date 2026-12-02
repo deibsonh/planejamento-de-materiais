@@ -1,4 +1,4 @@
-import { currentPlanningDay, dateLabel, monthLabel, planningBalance, planningStatus, round, type Data, type Entry, type MaterialGroupSelection } from './model';
+import { currentPlanningDay, dateLabel, fmt, formatCode, monthLabel, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
 
 export const REPORTS = {
   mensal: {
@@ -12,6 +12,10 @@ export const REPORTS = {
   acompanhamento: {
     title: 'Acompanhamento da programação',
     description: 'Confira a situação, os recebimentos vinculados e o saldo de cada linha da programação'
+  },
+  zeramento: {
+    title: 'Cargas separadas para o zeramento',
+    description: 'Consulte as entregas marcadas em Recebidos e os totais por material'
   }
 } as const;
 
@@ -26,10 +30,10 @@ export function reportAttachment(type: ReportType, month: string, format: string
 }
 type ReportCell = string | number;
 export type Report = {
-  title: string;
-  subtitle: string;
   columns: {label: string; numeric?: boolean}[];
   rows: ReportCell[][];
+  title: string;
+  subtitle: string;
   materialPageBreaks?: Set<number>;
 };
 
@@ -37,12 +41,14 @@ const csvNumberFormatter = new Intl.NumberFormat('pt-BR', {
   useGrouping: false, maximumFractionDigits: 3
 });
 
-function orderEntries(a: Entry, b: Entry) {
+type ReportRecord = Pick<Entry, 'date' | 'material' | 'supplier' | 'id'>;
+
+function orderRecords(a: ReportRecord, b: ReportRecord) {
   return a.date.localeCompare(b.date) || a.material.localeCompare(b.material, 'pt-BR') ||
     a.supplier.localeCompare(b.supplier, 'pt-BR') || a.id.localeCompare(b.id);
 }
 
-function quantitiesByEntry(receipts: Data['receipts']) {
+function quantitiesByEntry(receipts: Receipt[]) {
   const quantities = new Map<string, number>();
   for (const receipt of receipts) {
     for (const allocation of receipt.allocations) {
@@ -52,7 +58,7 @@ function quantitiesByEntry(receipts: Data['receipts']) {
   return quantities;
 }
 
-function materialsReport(data: Data, month: string, entries: Entry[], quantities: Map<string, number>): Report {
+function materialsReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>): Report {
   const catalog = new Map(data.materials.map(material => [material.id, material]));
   const totals = new Map<string, {planned: number; actual: number; pending: number}>();
   for (const entry of entries) {
@@ -85,7 +91,7 @@ function materialsReport(data: Data, month: string, entries: Entry[], quantities
   };
 }
 
-function trackingReport(data: Data, month: string, entries: Entry[], quantities: Map<string, number>): Report {
+function trackingReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>): Report {
   const catalog = new Map(data.materials.map(material => [material.id, material]));
   const today = currentPlanningDay();
   return {
@@ -96,7 +102,7 @@ function trackingReport(data: Data, month: string, entries: Entry[], quantities:
       {label: 'Programado', numeric: true}, {label: 'Recebido', numeric: true}, {label: 'Pendente', numeric: true},
       {label: 'Situação'}
     ],
-    rows: entries.sort(orderEntries).map(entry => {
+    rows: entries.sort(orderRecords).map(entry => {
       const material = catalog.get(entry.material);
       const actual = round(quantities.get(entry.id) ?? 0);
       return [dateLabel(entry.date), entry.material, material?.name ?? entry.material, entry.supplier, material?.unit ?? '',
@@ -105,9 +111,68 @@ function trackingReport(data: Data, month: string, entries: Entry[], quantities:
   };
 }
 
-function orderGroupRows(report: Report, materials: Data['materials'], pageSize: number) {
-  const code = report.columns.findIndex(column => column.label === 'Código');
+type ZeroingLoad = {
+  delivery: Shipment | Receipt;
+  converted?: number;
+};
+
+function quantityWithUnit(quantity: number | undefined, unit?: string) {
+  if (quantity === undefined) return '';
+  return unit ? `${fmt(quantity)} ${unit}` : fmt(quantity);
+}
+
+function zeroingReport(data: PlanningData, month: string, materialIds?: Set<string>): Report {
+  const catalog = new Map(data.materials.map(material => [material.id, material]));
+  const linkedReceipts = new Map(data.receipts.map(receipt => [receipt.shipment, receipt]));
+
+  const includesDelivery = ({date, material}: ReportRecord) =>
+    date.startsWith(month + '-') && (!materialIds || materialIds.has(material));
+  const loads: ZeroingLoad[] = [];
+  for (const shipment of data.shipments) {
+    if (shipment.separateForZeroing !== true) continue;
+    const receipt = linkedReceipts.get(shipment.id);
+    const delivery = receipt ?? shipment;
+    if (!includesDelivery(delivery)) continue;
+    loads.push({delivery, converted: receipt?.converted});
+  }
+  loads.sort((a, b) => orderRecords(a.delivery, b.delivery));
+
+  const byMaterial = new Map<string, ZeroingLoad[]>();
+  for (const load of loads) {
+    const id = load.delivery.material;
+    const materialLoads = byMaterial.get(id) ?? [];
+    materialLoads.push(load);
+    byMaterial.set(id, materialLoads);
+  }
+  const rows = Array.from(byMaterial, ([id, materialLoads]) => {
+    const material = catalog.get(id);
+    const name = material?.name ?? id;
+    let quantity: number | undefined;
+    const detail: ReportCell[][] = materialLoads.map(({delivery, converted}) => {
+      if (converted !== undefined) quantity = (quantity ?? 0) + converted;
+      return [dateLabel(delivery.date), id, name, delivery.supplier, delivery.nf || '—', delivery.freight || '—',
+        quantityWithUnit(converted, material?.unit)];
+    });
+    const count = materialLoads.length;
+    const loadsLabel = `Total de ${count} ${count === 1 ? 'carga' : 'cargas'} de ${name.toLocaleLowerCase('pt-BR')} ${count === 1 ? 'separada' : 'separadas'}`;
+    const sentence = quantity === undefined ? loadsLabel : `${loadsLabel} com total de ${quantityWithUnit(quantity, material?.unit)}`;
+    detail.push([sentence, id, '', '', '', '', '']);
+    return detail;
+  }).flat();
+  return {
+    title: REPORTS.zeramento.title,
+    subtitle: monthLabel(month),
+    columns: [
+      {label: 'Entrega'}, {label: 'Código'}, {label: 'Material'}, {label: 'Fornecedor'},
+      {label: 'Número da nota fiscal'}, {label: 'Número do frete'}, {label: 'Quantidade', numeric: true}
+    ],
+    rows
+  };
+}
+
+function orderGroupRows(report: Report, materials: PlanningData['materials'], pageSize: number) {
   const order = new Map(materials.map((material,index) => [material.id,index]));
+  const code = report.columns.findIndex(column => column.label === 'Código');
   const rank = (row: ReportCell[]) => order.get(String(row[code])) ?? -1;
   report.rows.sort((a,b) => rank(a)-rank(b));
   const breaks = new Set<number>();
@@ -120,16 +185,28 @@ function orderGroupRows(report: Report, materials: Data['materials'], pageSize: 
   report.materialPageBreaks = breaks;
 }
 
-export function buildReport(type: Exclude<ReportType, 'mensal'>, data: Data, month: string, group?: MaterialGroupSelection): Report {
-  const materialIds = group && new Set(group.materials.map(material => material.id));
+function formatMaterialCodes(report: Report) {
+  const code = report.columns.findIndex(column => column.label === 'Código');
+  if (code >= 0) {
+    for (const row of report.rows) row[code] = formatCode(String(row[code]));
+  }
+}
+
+function buildPlanningReport(type: 'materiais' | 'acompanhamento', data: PlanningData, month: string, materialIds?: Set<string>) {
   const entries = data.entries.filter(entry => entry.date.startsWith(month + '-') && (!materialIds || materialIds.has(entry.material)));
   const quantities = quantitiesByEntry(data.receipts);
   const reportData = materialIds ? {...data, receipts: data.receipts.filter(receipt => materialIds.has(receipt.material))} : data;
-  const report = type === 'materiais' ? materialsReport(reportData, month, entries, quantities) : trackingReport(data, month, entries, quantities);
+  return type === 'materiais' ? materialsReport(reportData, month, entries, quantities) : trackingReport(data, month, entries, quantities);
+}
+
+export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
+  const materialIds = group && new Set(group.materials.map(material => material.id));
+  const report = type === 'zeramento' ? zeroingReport(data, month, materialIds) : buildPlanningReport(type, data, month, materialIds);
   if (group) {
     report.subtitle += ' · ' + group.groupName;
     orderGroupRows(report,group.materials,group.materialsPerPage);
   }
+  formatMaterialCodes(report);
   return report;
 }
 
@@ -141,7 +218,7 @@ function csvCell(value: ReportCell) {
 
 export function createReportCsv(report: Report) {
   const padding = report.columns.slice(1).map(() => '');
-  const records = [
+  const records: ReportCell[][] = [
     [report.title, ...padding],
     [report.subtitle, ...padding],
     report.columns.map(column => column.label.toLocaleUpperCase('pt-BR')),

@@ -1,39 +1,32 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { allowed, canManageOperation, demoProfile, hasAdministrationAccess, type Data, type InboxNotification, type NotificationAudience, type NotificationProfile, type Profile, type Scope, type StoredNotification } from './model';
+import { randomUUID } from 'node:crypto';
+import { allowed, canManageOperation, dateLabel, fmt, formatCode, hasAdministrationAccess, monthLabel, type Data, type InboxNotification, type NotificationAudience, type NotificationProfile, type Profile, type Scope, type StoredNotification } from './model';
 import { notificationCutoff, notificationIsExpired } from './notification-retention';
-import { adminEmail } from './passwords';
-import { demo, ForbiddenError, isBootstrapAdmin, UserError } from './server';
+import { ForbiddenError, getBootstrapProfile, UserError } from './server';
 
-const bootstrapId = 'bootstrap';
 const pageSize = 20;
 
-export function notificationProfileId({email,notificationId}:Profile) {
-  return notificationId ?? createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
-}
-
-function recipientId(data:Data,profile:Profile) {
-  return isBootstrapAdmin(profile.email) || profile.email===data.bootstrapAccount?.email
-    ? bootstrapId : notificationProfileId(profile);
-}
-
 function activeRecipients(data:Data) {
-  const recipients = data.profiles.filter(profile=>profile.active).map(profile=>({id:recipientId(data,profile),profile}))
-    .filter(({id})=>id!==bootstrapId);
-  const email = demo ? demoProfile.email : adminEmail();
-  if (email) recipients.push({id:bootstrapId,profile:{email,name:'Administrador',...data.bootstrapAccount,role:'admin',scopes:[],active:true}});
+  const recipients = data.profiles.filter(profile=>profile.active);
+  const admin = getBootstrapProfile(data);
+  if (admin.email) recipients.push(admin);
   return recipients;
 }
 
 export function notificationProfiles(data:Data):NotificationProfile[] {
-  return activeRecipients(data).map(({id,profile:{name,role}})=>({id,name,role}))
+  return activeRecipients(data).map(({notificationId:id,name,role})=>({id,name,role}))
     .sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
 }
 
 type Operation = NonNullable<StoredNotification['operation']>;
+type OperationTrigger = {scope:Scope} & (
+  {trigger:'planningCreated';month:string;days:number} |
+  {trigger:'planningLineCreated'|'planningCanceled';date:string} |
+  {trigger:'deliveryApproved'|'deliveryRejected';date:string;quantity:number;unit:string;creatorId:string}
+);
+
 function operationDestination(profile:Profile,{section,scope}:Operation) {
-  if (profile.role==='partner') return section!=='Programação' && allowed(profile,scope) ? 'Entregas' : undefined;
+  if (profile.role==='partner') return section==='Entregas' && allowed(profile,scope) ? 'Entregas' : undefined;
   if (profile.role==='receiving' && section==='Entregas') return 'Recebidos';
-  if (profile.role==='delivery' && section==='Recebidos') return 'Entregas';
   return canManageOperation(profile,section) ? section : undefined;
 }
 
@@ -42,34 +35,54 @@ function store(data:Data,title:string,message:string,ids:string[],details:Pick<S
     id:randomUUID(),title,message,createdAt:new Date().toISOString(),
     recipients:Object.fromEntries(ids.map(id=>[id,null])),...details
   };
-  (data.notifications ??= []).unshift(notification);
+  data.notifications.unshift(notification);
   return notification;
 }
 
-export function publishOperationalNotification(data:Data,actor:Profile,{title,message,section,month,scope}:Operation & {title:string;message:string}) {
-  const operation = {section,month,scope:{supplier:scope.supplier,material:scope.material}};
-  const ids = activeRecipients(data).filter(({profile})=>operationDestination(profile,operation)).map(({id})=>id);
-  const actorId = recipientId(data,actor);
-  if (operationDestination(actor,operation) && !ids.includes(actorId)) ids.push(actorId);
-  if (ids.length) store(data,title,message,ids,{operation});
+export function publishOperationalNotification(data:Data,actor:Profile,input:OperationTrigger) {
+  const {trigger,scope} = input;
+  const delivery = 'creatorId' in input ? input : undefined;
+  const section = delivery ? 'Entregas' : 'Programação';
+  const month = trigger==='planningCreated' ? input.month : input.date.slice(0,7);
+  const operation:Operation = {section,month,scope:{supplier:scope.supplier,material:scope.material}};
+  const ids = activeRecipients(data).filter(profile=>profile.notificationId!==actor.notificationId && allowed(profile,scope) &&
+    (!delivery || profile.notificationId===delivery.creatorId || (trigger==='deliveryRejected' && hasAdministrationAccess(profile))))
+    .map(profile=>profile.notificationId);
+  if (!ids.length) return;
+
+  const material = data.materials.find(record=>record.id===scope.material);
+  const item = `${material?.name ?? formatCode(scope.material)} · ${scope.supplier}`;
+  if (trigger==='planningCreated') {
+    const days = `${input.days} ${input.days===1 ? 'dia programado' : 'dias programados'}`;
+    store(data,'Nova programação',`${item} · ${days} em ${monthLabel(month)}`,ids,{operation});
+    return;
+  }
+  if (delivery) {
+    const title = trigger==='deliveryApproved' ? 'Entrega aprovada' : 'Entrega recusada';
+    store(data,title,`${item} · ${fmt(delivery.quantity)} ${delivery.unit} · ${dateLabel(delivery.date)}`,ids,{operation});
+    return;
+  }
+  const title = trigger==='planningCanceled' ? 'Programação cancelada' : 'Nova programação';
+  store(data,title,`${item} · ${dateLabel(input.date)}`,ids,{operation});
 }
 
 export function publishCustomNotification(data:Data,actor:Profile,title:string,message:string,audience:NotificationAudience,requestId?:string) {
   if (!hasAdministrationAccess(actor)) throw new ForbiddenError('Seu perfil não pode enviar notificações');
-  const sender = recipientId(data,actor);
-  const previous = requestId && data.notifications?.find(item=>item.request?.id===requestId && item.request.sender===sender);
-  if (previous) return {recipientCount:previous.request?.recipientCount ?? Object.keys(previous.recipients).length,created:false};
+  const sender = actor.notificationId;
+  const previous = requestId && data.notifications.find(item=>item.request?.id===requestId && item.request.sender===sender)?.request;
+  if (previous) return {recipientCount:previous.recipientCount,created:false};
 
   const recipients = activeRecipients(data);
   let ids:string[];
   if (audience.type==='profiles') {
     ids = [...new Set(audience.ids)];
-    const activeIds = new Set(recipients.map(({id})=>id));
+    const activeIds = new Set(recipients.map(profile=>profile.notificationId));
     if (ids.some(id=>!activeIds.has(id))) throw new UserError('Um dos perfis selecionados está indisponível. Atualize a lista e tente novamente.');
   } else {
-    ids = recipients.filter(({profile})=>audience.type==='all' || audience.roles.includes(profile.role)).map(({id})=>id);
+    ids = recipients.filter(profile=>audience.type==='all' || audience.roles.includes(profile.role)).map(profile=>profile.notificationId);
   }
-  if (!ids.length) throw new UserError('Nenhum perfil ativo foi encontrado para os destinatários selecionados');
+  ids = ids.filter(id=>id!==sender);
+  if (!ids.length) throw new UserError('Selecione pelo menos um destinatário ativo além do seu perfil');
 
   const request = requestId ? {sender,id:requestId,recipientCount:ids.length} : undefined;
   const notification = store(data,title,message,ids,{request});
@@ -78,41 +91,41 @@ export function publishCustomNotification(data:Data,actor:Profile,title:string,m
   return {recipientCount:ids.length,created:true};
 }
 
-function personalNotifications(data:Data,profile:Profile,id:string) {
+function personalNotifications(data:Data,profile:Profile) {
   const cutoff = notificationCutoff();
-  return (data.notifications ?? []).filter(notification=>Object.hasOwn(notification.recipients,id) &&
+  return data.notifications.filter(notification=>Object.hasOwn(notification.recipients,profile.notificationId) &&
     !notificationIsExpired(notification,cutoff) &&
-    (!notification.operation || operationDestination(profile,notification.operation)));
+    (!notification.operation || allowed(profile,notification.operation.scope)));
 }
 
 export function notificationInbox(data:Data,profile:Profile,requestedPage:number) {
-  const recipient = recipientId(data,profile);
-  const items = personalNotifications(data,profile,recipient);
+  const recipient = profile.notificationId;
+  const items = personalNotifications(data,profile);
   const pageCount = Math.max(1,Math.ceil(items.length/pageSize));
   const page = Math.min(requestedPage,pageCount);
   const offset = (page-1)*pageSize;
-  const notifications:InboxNotification[] = items.slice(offset,offset+pageSize).map(({id,title,message,createdAt,operation,recipients})=>({
+  const toInbox = ({id,title,message,createdAt,operation,recipients}:StoredNotification):InboxNotification => ({
     id,title,message,createdAt,read:recipients[recipient]!==null,section:operation?.section,month:operation?.month,
     destination:operation && operationDestination(profile,operation)
-  }));
+  });
+  const notifications = items.slice(offset,offset+pageSize).map(toInbox);
   const unreadCount = items.reduce((total,item)=>total+Number(item.recipients[recipient]===null),0);
-  return {notifications,unreadCount,page,pageCount};
+  return {notifications,unreadCount,page,pageCount,recent:items.slice(0,pageSize).map(toInbox)};
 }
 
-type InboxMutation = {action:'readNotifications'} | {action:'readNotification'|'unreadNotification'|'deleteNotification';id:string};
+type InboxMutation = {action:'readNotifications'|'deleteNotifications'} | {action:'readNotification'|'unreadNotification'|'deleteNotification';id:string};
 
 export function updateNotificationInbox(data:Data,profile:Profile,input:InboxMutation) {
-  const id = recipientId(data,profile);
-  const visible = personalNotifications(data,profile,id);
-  const selected = input.action==='readNotifications' ? visible : visible.filter(item=>item.id===input.id);
-  if (input.action!=='readNotifications' && !selected.length) throw new UserError('Notificação indisponível');
-  if (input.action==='deleteNotification') {
-    const item = selected[0];
-    if (item.request && item.request.recipientCount===undefined) {
-      item.request.recipientCount = Object.keys(item.recipients).length;
-    }
-    delete item.recipients[id];
-    return true;
+  const id = profile.notificationId;
+  const visible = personalNotifications(data,profile);
+  const selected = 'id' in input ? visible.filter(item=>item.id===input.id) : visible;
+  if ('id' in input && !selected.length) throw new UserError('Notificação indisponível');
+  if (input.action==='deleteNotifications' && selected.some(item=>item.recipients[id]===null)) {
+    throw new UserError('Marque todas as notificações como lidas antes de excluí-las');
+  }
+  if (input.action==='deleteNotification' || input.action==='deleteNotifications') {
+    for (const item of selected) delete item.recipients[id];
+    return selected.length>0;
   }
 
   const read = input.action!=='unreadNotification';
@@ -127,14 +140,13 @@ export function updateNotificationInbox(data:Data,profile:Profile,input:InboxMut
 }
 
 export function renameNotificationScope(data:Data,field:keyof Scope,previous:string,next:string) {
-  for (const {operation} of data.notifications ?? []) {
+  for (const {operation} of data.notifications) {
     if (operation?.scope[field]===previous) operation.scope[field] = next;
   }
 }
 
-export function removeNotificationRecipient(data:Data,profile:Profile) {
-  const id = notificationProfileId(profile);
-  for (const item of data.notifications ?? []) {
+export function removeNotificationRecipient(data:Data,{notificationId:id}:Profile) {
+  for (const item of data.notifications) {
     delete item.recipients[id];
     if (item.request?.sender===id) delete item.request;
   }

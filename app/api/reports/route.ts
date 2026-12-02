@@ -1,4 +1,4 @@
-import { getMonthlySchedule, getPdfMaterials, hasPdfAccess } from '@/lib/model';
+import { canManageOperation, canManageReportGroups, getMonthlySchedule, getPdfMaterials, scopePlanningData } from '@/lib/model';
 import { createMonthlyCsv, createMonthlyPdf, createMonthlyPng } from '@/lib/pdf';
 import { createReportPdf, createReportPng } from '@/lib/report-render';
 import { buildReport, createReportCsv, reportAttachment, REPORTS, type ReportType } from '@/lib/reports';
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const {data, credentials} = await load();
     const profile = await identify(data, credentials);
-    if (!hasPdfAccess(profile)) return new Response('Seu perfil não pode exportar relatórios.', {status: 403});
+    if (!profile) return new Response('Seu perfil não pode exportar relatórios.', {status: 403});
 
     const params = new URL(request.url).searchParams;
     const type = params.get('type') ?? '';
@@ -28,18 +28,23 @@ export async function GET(request: Request) {
     }
 
     const reportType = type as ReportType;
-    const groupId = params.get('group');
-    const group = groupId ? getPdfMaterials(data, groupId) : undefined;
+    if (reportType === 'zeramento' && !canManageOperation(profile, 'Recebidos')) {
+      return new Response('Seu perfil não pode exportar este relatório.', {status: 403});
+    }
+
+    const reportData = scopePlanningData(data, profile);
+    const groupId = canManageReportGroups(profile) ? params.get('group') : null;
+    const group = groupId ? getPdfMaterials(reportData, groupId) : undefined;
     if (groupId && !group) return new Response('Grupo de materiais indisponível.', {status: 404});
 
     let body: string | ArrayBuffer;
     if (reportType === 'mensal') {
-      const schedule = getMonthlySchedule(data, month, group);
+      const schedule = getMonthlySchedule(reportData, month, group);
       if (format === 'pdf') body = createMonthlyPdf(schedule);
       else if (format === 'png') body = await createMonthlyPng(schedule);
       else body = createMonthlyCsv(schedule);
     } else {
-      const report = buildReport(reportType, data, month, group);
+      const report = buildReport(reportType, reportData, month, group);
       if (format === 'pdf') body = createReportPdf(report);
       else if (format === 'png') body = await createReportPng(report);
       else body = createReportCsv(report);

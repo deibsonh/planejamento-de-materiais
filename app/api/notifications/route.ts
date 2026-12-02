@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { hasAdministrationAccess, NOTIFICATION_MESSAGE_LIMIT, NOTIFICATION_TITLE_LIMIT, PROFILE_ROLES } from '@/lib/model';
+import { hasAdministrationAccess, PROFILE_ROLES } from '@/lib/model';
+import { notificationContentInput } from '@/lib/notification-input';
 import { notificationInbox, notificationProfiles, publishCustomNotification, updateNotificationInbox } from '@/lib/notifications';
 import { ForbiddenError, identify, load, mutate, sameOrigin, UserError } from '@/lib/server';
 
@@ -14,8 +15,8 @@ const notificationInput = z.discriminatedUnion('action',[
   z.object({action:z.literal('readNotifications')}),
   z.object({action:z.literal('unreadNotification'),id:z.uuid()}),
   z.object({action:z.literal('deleteNotification'),id:z.uuid()}),
-  z.object({action:z.literal('sendNotification'),title:z.string().trim().min(1).max(NOTIFICATION_TITLE_LIMIT),
-    message:z.string().trim().min(1).max(NOTIFICATION_MESSAGE_LIMIT),audience:audienceInput,
+  z.object({action:z.literal('deleteNotifications')}),
+  notificationContentInput.extend({action:z.literal('sendNotification'),audience:audienceInput,
     requestId:z.string().trim().min(1).max(100).optional()})
 ]);
 const headers = {'Cache-Control':'no-store'};

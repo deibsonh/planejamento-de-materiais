@@ -14,6 +14,7 @@ const scope = z.object({
   material:required('Selecione um material')
 });
 export const orderTypeInput = z.enum(Object.keys(orderTypes) as OrderType[],{error:'Selecione o tipo de pedido'}).optional();
+export const separateForZeroingInput = z.boolean({error:'Informe a classificação da carga'}).optional();
 const planningScope = scope.extend({orderType:orderTypeInput});
 const movement = scope.extend({
   quantity:quantity('Informe uma quantidade válida na nota fiscal'),
@@ -59,6 +60,7 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
     notes:optionalText(1000,'Informe observações com até 1.000 caracteres')
   }),
   receipt:movement.extend({
+    separateForZeroing:separateForZeroingInput,
     allocations:z.array(z.object({
       entry:required('Selecione um pedido para a baixa'),
       quantity:quantity('Informe uma quantidade válida para a baixa')

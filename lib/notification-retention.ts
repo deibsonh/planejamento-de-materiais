@@ -11,7 +11,7 @@ export function notificationIsExpired({createdAt}:Pick<StoredNotification,'creat
 }
 
 export function removeExpiredNotifications(data:Data) {
-  if (!data.notifications?.length) return false;
+  if (!data.notifications.length) return false;
   const cutoff = notificationCutoff();
   const retained = data.notifications.filter(notification=>!notificationIsExpired(notification,cutoff));
   if (retained.length===data.notifications.length) return false;

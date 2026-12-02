@@ -2,26 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { hasPassword, makeCredential } from '@/lib/passwords';
 import { apply, operationInput, profileActions } from '@/lib/actions';
-import { allowed, canManageProfiles, hasAdministrationAccess, hasOperationalAccess, hasPdfAccess, planningInvoices, type Data, type Profile } from '@/lib/model';
+import { canManageProfiles, canManageReportGroups, hasAdministrationAccess, hasOperationalAccess, scopePlanningData, type Data, type PlanningData, type Profile } from '@/lib/model';
 import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfiguredAdmin, load, mutate, UserError } from '@/lib/server';
 
-function visible({bootstrapAccount: _bootstrapAccount,notifications: _notifications,...data}:Data,profile:Profile):Data {
-  if (hasAdministrationAccess(profile)) return {...data,profiles:canManageProfiles(profile) ? data.profiles.filter(p=>!isBootstrapAdmin(p.email)) : []};
-  const restricted = {...data,supplierDetails:{},history:[],profiles:[],pdfMaterialGroups:hasPdfAccess(profile) ? data.pdfMaterialGroups : []};
-  if (profile.role==='planning') {
-    const totals = new Map<string,number>();
-    for (const receipt of data.receipts) {
-      for (const {entry,quantity} of receipt.allocations) totals.set(entry,(totals.get(entry) ?? 0)+quantity);
-    }
-    return {...restricted,shipments:[],receipts:[],receivedByEntry:Object.fromEntries(totals),
-      planningInvoices:planningInvoices(data.shipments,data.receipts),conversions:[]};
-  }
+function visible({bootstrapAccount: _bootstrapAccount,notifications: _notifications,...data}:Data,profile:Profile):PlanningData {
+  if (canManageProfiles(profile)) return {...data,profiles:data.profiles.filter(p=>!isBootstrapAdmin(p.email))};
+  const restricted = {...data,history:[],profiles:[],
+    supplierDetails:hasAdministrationAccess(profile) ? data.supplierDetails : {},
+    pdfMaterialGroups:canManageReportGroups(profile) ? data.pdfMaterialGroups : []};
   if (hasOperationalAccess(profile)) return restricted;
-  return {...restricted,entries:data.entries.filter(e=>allowed(profile,e)),
-    shipments:data.shipments.filter(e=>allowed(profile,e)),receipts:data.receipts.filter(e=>allowed(profile,e)),
-    conversions:data.conversions.filter(e=>allowed(profile,e)),
-    suppliers:data.suppliers.filter(s=>profile.scopes.some(p=>p.supplier===s)),
-    materials:data.materials.filter(m=>profile.scopes.some(p=>p.material===m.id))};
+  const scoped = scopePlanningData(restricted,profile);
+  return {...scoped,
+    shipments:scoped.shipments.map(({separateForZeroing: _separateForZeroing,...shipment})=>shipment)};
 }
 export async function GET() {
   try {
@@ -57,7 +49,8 @@ export async function POST(request: Request) {
     delete input.password;
     await mutate((data,profile,credentials)=>{
       const applied = apply(data,profile,input);
-      if (!applied || demo) return;
+      if (!applied) return false;
+      if (demo) return;
       if (action==='profile') {
         if (renamedVersion && Object.hasOwn(credentials,key)) {
           credentials[email] = {...credentials[key],version:renamedVersion};

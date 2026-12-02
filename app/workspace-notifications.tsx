@@ -1,7 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCheck, Mail, PackageCheck, Send, Trash2, Truck } from 'lucide-react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
+import { notificationContentInput } from '@/lib/notification-input';
+import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
+import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCheck, Mail, PackageCheck, Send, Trash2, Truck, X } from 'lucide-react';
 import {
   ACCESS_LEVELS, NOTIFICATION_MESSAGE_LIMIT, NOTIFICATION_TITLE_LIMIT, PROFILE_ROLES,
   type InboxNotification, type NotificationAudience, type NotificationProfile, type Profile
@@ -12,11 +14,12 @@ type InboxPage = {
   unreadCount: number;
   page: number;
   pageCount: number;
+  recent: InboxNotification[];
 };
 
 type InboxAction =
   | {action:'readNotification'|'unreadNotification'|'deleteNotification'; id:string}
-  | {action:'readNotifications'};
+  | {action:'readNotifications'|'deleteNotifications'};
 
 type NotificationRequest = InboxAction
   | {action:'sendNotification'; title:string; message:string; audience:NotificationAudience; requestId?:string};
@@ -42,6 +45,12 @@ export function useNotificationInbox(email:string|undefined,viewingInbox:boolean
   const [result,setResult] = useState<{email:string;page:number;data:InboxPage}|null>(null);
   const [failure,setFailure] = useState<{email:string;page:number;message:string}|null>(null);
   const refresh = useRef<(()=>Promise<void>)|null>(null);
+  const observed = useRef<{email:string;latest:string;ids:Set<string>}|null>(null);
+  const [alert,setAlert] = useState<{email:string;items:InboxNotification[]}|null>(null);
+
+  useEffect(()=>{
+    if (!email) observed.current = null;
+  },[email]);
 
   useEffect(()=>{
     if (!email) return;
@@ -54,6 +63,14 @@ export function useNotificationInbox(email:string|undefined,viewingInbox:boolean
       try {
         const data = await notificationRequest<InboxPage>('?page='+page,{signal:controller.signal});
         if (controller.signal.aborted) return;
+        const previous = observed.current;
+        const latest = data.recent[0]?.createdAt ?? '';
+        if (previous?.email===account) {
+          const arrivals = data.recent.filter(item=>!item.read && item.createdAt>=previous.latest && !previous.ids.has(item.id));
+          if (arrivals.length) setAlert({email:account,items:arrivals});
+        }
+        observed.current = {email:account,latest:previous?.email===account && previous.latest>latest ? previous.latest : latest,
+          ids:new Set([...(previous?.email===account ? previous.ids : []),...data.recent.map(item=>item.id)])};
         setResult({email:account,page:data.page,data});
         if (data.page!==page) setSelection({email:account,page:data.page});
         setFailure(null);
@@ -80,10 +97,29 @@ export function useNotificationInbox(email:string|undefined,viewingInbox:boolean
   return {
     data:inbox?.page===page ? inbox.data : undefined,
     unreadCount:inbox?.data.unreadCount ?? 0,
+    arrivals:alert?.email===email ? alert?.items : undefined,
+    dismissArrivals:()=>setAlert(null),
     error:failure?.email===email && failure?.page===page ? failure?.message : undefined,
     selectPage:(nextPage:number)=>{if (email) setSelection({email,page:nextPage});},
     refresh:useCallback(async()=>{await refresh.current?.();},[])
   };
+}
+
+export function NewNotificationToast({items,onDismiss}:{items:InboxNotification[];onDismiss:()=>void}) {
+  const [hovered,setHovered] = useState(false);
+  const dismiss = useEffectEvent(onDismiss);
+  useEffect(()=>{
+    if (hovered) return;
+    const timer = window.setTimeout(()=>dismiss(),8500);
+    return ()=>window.clearTimeout(timer);
+  },[items,hovered]);
+  return <aside className="notification-arrival" onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)}>
+    <span className="notification-arrival-icon"><Bell size={18} aria-hidden="true"/></span>
+    <div role="status"><strong>{items.length===1 ? items[0].title : `${items.length} novas notificações`}</strong>
+      {items.length===1 && <p>{items[0].message}</p>}
+    </div>
+    <button type="button" className="icon-button" aria-label="Dispensar aviso" onClick={onDismiss}><X size={17}/></button>
+  </aside>;
 }
 
 const notificationIcons = {'Programação':CalendarDays,'Entregas':Truck,'Recebidos':PackageCheck};
@@ -93,6 +129,7 @@ const inboxAnnouncements: Record<InboxAction['action'],string> = {
   readNotification:'Notificação marcada como lida',
   unreadNotification:'Notificação marcada como não lida',
   deleteNotification:'Notificação excluída da sua caixa de entrada',
+  deleteNotifications:'Todas as notificações foram excluídas da sua caixa de entrada',
   readNotifications:'Todas as notificações foram marcadas como lidas'
 };
 
@@ -113,6 +150,7 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
       setAnnouncement(inboxAnnouncements[input.action]);
     } catch (error) {
       setActionError(errorMessage(error));
+      await refresh();
     } finally {
       setPending(false);
     }
@@ -121,10 +159,13 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
   return <section className="panel notification-inbox" aria-labelledby="inbox-title">
     <div className="panel-heading">
       <div><h2 id="inbox-title">Caixa de entrada</h2>
-        {data && <p>{data.unreadCount} {data.unreadCount===1 ? 'não lida' : 'não lidas'}</p>}
+        {data && <p>{data.unreadCount} {data.unreadCount===1 ? 'mensagem não lida' : 'mensagens não lidas'}</p>}
       </div>
       {Boolean(data?.unreadCount) && <button className="button" type="button" disabled={pending} onClick={()=>void changeInbox({action:'readNotifications'})}>
         <CheckCheck size={16} aria-hidden="true"/> Marcar todas como lidas
+      </button>}
+      {data?.unreadCount===0 && data.notifications.length>0 && <button className="button notification-delete" type="button" disabled={pending} onClick={()=>void changeInbox({action:'deleteNotifications'})}>
+        <Trash2 size={16} aria-hidden="true"/> Excluir todas mensagens
       </button>}
     </div>
     {actionError && <p className="notification-feedback" role="alert">{actionError}</p>}
@@ -134,13 +175,12 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
     </div>}
     {!data && !error && <p className="panel-body" role="status">Carregando notificações…</p>}
     {data?.notifications.length===0 && <div className="panel-body notification-empty">
-      <span className="notification-symbol"><Bell size={22} aria-hidden="true"/></span>
       <p>Nenhuma notificação recebida</p>
     </div>}
     {data && data.notifications.length>0 && <ul className="notification-list">
       {data.notifications.map(item=>{
         const section = item.section;
-        const destination = item.destination ?? section;
+        const destination = item.destination;
         const Icon = section ? notificationIcons[section] : BellRing;
         const ReadIcon = item.read ? Mail : Check;
         const readLabel = item.read ? 'Marcar como não lida' : 'Marcar como lida';
@@ -156,13 +196,13 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
             </footer>
           </div>
           <div className="notification-actions">
-            <button className="button" type="button" disabled={pending} aria-label={`${readLabel} a notificação ${item.title}`}
+            <button className="icon-button" type="button" disabled={pending} title={readLabel} aria-label={`${readLabel} a notificação ${item.title}`}
               onClick={()=>void changeInbox({action:item.read ? 'unreadNotification' : 'readNotification',id:item.id})}>
-              <ReadIcon size={15} aria-hidden="true"/> {readLabel}
+              <ReadIcon size={15} aria-hidden="true"/>
             </button>
-            <button className="button notification-delete" type="button" disabled={pending} aria-label={`Excluir a notificação ${item.title}`}
+            <button className="icon-button notification-delete" type="button" disabled={pending} title="Excluir" aria-label={`Excluir a notificação ${item.title}`}
               onClick={()=>void changeInbox({action:'deleteNotification',id:item.id})}>
-              <Trash2 size={15} aria-hidden="true"/> Excluir
+              <Trash2 size={15} aria-hidden="true"/>
             </button>
           </div>
         </li>;
@@ -178,18 +218,17 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
 
 const audienceOptions = {
   all:'Todos os perfis ativos',
-  roles:'Níveis de acesso',
-  profiles:'Perfis específicos'
+  profiles:'Perfis específicos',
+  roles:'Níveis de acesso'
 } as const;
 
-export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>void}) {
+export function NotificationComposer({onSent,onError}:{onSent:(recipientCount:number)=>void;onError:(message:string)=>void}) {
   const [mode,setMode] = useState<NotificationAudience['type']>('all');
   const [profiles,setProfiles] = useState<NotificationProfile[]|null>(null);
   const [selectedProfiles,setSelectedProfiles] = useState<string[]>([]);
   const [profilesError,setProfilesError] = useState('');
   const [profilesAttempt,setProfilesAttempt] = useState(0);
   const [pending,setPending] = useState(false);
-  const [failure,setFailure] = useState('');
   const lastRequest = useRef<{payload:string;id?:string}|null>(null);
   const needsProfiles = mode==='profiles' && profiles===null;
 
@@ -201,8 +240,8 @@ export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>v
       .then(result=>{
         if (controller.signal.aborted) return;
         setProfiles(result.profiles);
-        const activeIds = new Set(result.profiles.map(profile=>profile.id));
-        setSelectedProfiles(ids=>ids.filter(id=>activeIds.has(id)));
+        const eligibleIds = new Set(result.profiles.map(profile=>profile.id));
+        setSelectedProfiles(ids=>ids.filter(id=>eligibleIds.has(id)));
       })
       .catch(error=>{if (!controller.signal.aborted) setProfilesError(errorMessage(error));});
     return ()=>controller.abort();
@@ -212,24 +251,29 @@ export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>v
     event.preventDefault();
     if (pending) return;
     const form = event.currentTarget;
+    clearFormFieldErrors(form);
     const formData = new FormData(form);
-    const title = String(formData.get('title') ?? '').trim();
-    const message = String(formData.get('message') ?? '').trim();
+    const content = {title:'',message:''};
+    for (const field of ['title','message'] as const) {
+      const result = notificationContentInput.shape[field].safeParse(formData.get(field));
+      if (!result.success) {
+        highlightFormField(form,field);
+        onError(result.error.issues[0].message);
+        return;
+      }
+      content[field] = result.data;
+    }
     const roles = formData.getAll('roles') as Profile['role'][];
     const ids = formData.getAll('profiles') as string[];
-    if (!title || !message) {
-      setFailure('Informe o título e a mensagem');
-      return;
-    }
     if ((mode==='roles' && !roles.length) || (mode==='profiles' && !ids.length)) {
-      setFailure('Selecione pelo menos um destinatário');
+      highlightFormField(form,mode);
+      onError('Selecione pelo menos um destinatário');
       return;
     }
     const audience:NotificationAudience = mode==='all' ? {type:'all'} : mode==='roles' ? {type:'roles',roles} : {type:'profiles',ids};
-    const details = {title,message,audience};
+    const details = {...content,audience};
     const payload = JSON.stringify(details);
     if (lastRequest.current?.payload!==payload) lastRequest.current = {payload,id:globalThis.crypto?.randomUUID?.()};
-    setFailure('');
     setPending(true);
     try {
       const result = await updateNotifications<{recipientCount:number}>({action:'sendNotification',...details,requestId:lastRequest.current.id});
@@ -239,15 +283,15 @@ export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>v
       setSelectedProfiles([]);
       onSent(result.recipientCount);
     } catch (error) {
-      setFailure(errorMessage(error));
+      onError(errorMessage(error));
     } finally {
       setPending(false);
     }
   }
 
   return <section className="panel notification-compose" aria-labelledby="compose-title">
-    <div className="panel-heading"><h2 id="compose-title">Nova notificação</h2></div>
-    <form className="form-content" onSubmit={submit} onChange={()=>setFailure('')}>
+    <div className="panel-heading"><h2 id="compose-title">Notificação manual</h2></div>
+    <form className="form-content" noValidate onSubmit={submit} onChange={clearChangedFieldError}>
       <fieldset className="notification-fields" disabled={pending}>
         <label>Título<input name="title" required maxLength={NOTIFICATION_TITLE_LIMIT}/></label>
         <label>Mensagem<textarea name="message" rows={5} required maxLength={NOTIFICATION_MESSAGE_LIMIT}/></label>
@@ -273,13 +317,8 @@ export function NotificationComposer({onSent}:{onSent:(recipientCount:number)=>v
                 <span>{name}<small>{ACCESS_LEVELS[role].label}</small></span>
               </label>)}
             </div>}
-            {profiles && <button className="text-button notification-submit" type="button" onClick={()=>{
-              setProfiles(null);
-              setFailure('');
-            }}>Atualizar lista de perfis</button>}
           </>}
         </fieldset>
-        {failure && <p className="notification-feedback" role="alert">{failure}</p>}
         <button className="button primary notification-submit" type="submit" disabled={needsProfiles || mode==='profiles' && !profiles?.length}>
           <Send size={16} aria-hidden="true"/> {pending ? 'Enviando…' : 'Enviar notificação'}
         </button>

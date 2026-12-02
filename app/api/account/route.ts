@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { accountInput } from '@/lib/account-input';
-import { notificationProfileId } from '@/lib/notifications';
+import { bootstrapNotificationId } from '@/lib/model';
 import { adminEmail, bootstrapCredentialKey, hasPassword, issueSession, loginCredential, makeCredential, verifyAdmin, verifyPassword } from '@/lib/passwords';
 import { countLoginAttempt, demo, identify, isBootstrapAdmin, load, mutate, sameOrigin, UserError } from '@/lib/server';
 
@@ -18,7 +18,7 @@ export async function POST(request:Request) {
     const {data,credentials} = await load();
     const profile = await identify(data,credentials);
     if (!profile) return NextResponse.json({error:'Acesse sua conta para continuar'},{status:403});
-    const bootstrap = isBootstrapAdmin(profile.email) || data.bootstrapAccount?.email===profile.email;
+    const bootstrap = profile.notificationId===bootstrapNotificationId;
     const credentialEmail = bootstrap && !demo ? adminEmail() : profile.email;
     const previous = loginCredential(credentialEmail,credentials);
     let next = previous;
@@ -49,7 +49,6 @@ export async function POST(request:Request) {
       } else {
         const target = workspace.profiles.find(p=>p.email===actor.email);
         if (!target) throw new UserError('Perfil indisponível');
-        target.notificationId ??= notificationProfileId(target);
         Object.assign(target,{name,email});
       }
       if (!demo && next && next!==previous) {
