@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, isHoliday, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, PROFILE_ROLES, received, REGISTERED_UNITS, round, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
-import { orderTypeInput, separateForZeroingInput } from './form-input';
+import { CATALOG_NAME_LIMIT, orderTypeInput, separateForZeroingInput } from './form-input';
 import { publishOperationalNotification, removeNotificationRecipient, renameNotificationScope } from './notifications';
 import { ForbiddenError, isBootstrapAdmin, UserError } from './server';
 type Input = Record<string, unknown>;
@@ -91,7 +91,7 @@ function notifyDeliveryDecision(data:Data,profile:Profile,shipment:Shipment,trig
 }
 function removeShipment(data:Data,key:string) {
   need(!data.receipts.some(receipt=>receipt.shipment===key),
-    'Não é possível excluir esta entrega porque existe um recebimento aprovado vinculado.');
+    'Não é possível excluir esta entrega porque existe um recebimento aprovado vinculado');
   data.shipments = data.shipments.filter(shipment=>shipment.id!==key);
 }
 function removeReceipt(data:Data,receipt:Receipt) {
@@ -148,7 +148,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(retainsDelivery || !isHoliday(data,plannedDate),`Não é possível programar entregas no feriado de ${dateLabel(plannedDate)}`);
       if (previous) {
         const actual = received(data,previous.id);
-        need(actual < previous.quantity,'Não é possível editar uma programação concluída.');
+        need(actual < previous.quantity,'Não é possível editar uma programação concluída');
         need(same(previous,item) || !data.shipments.some(shipment=>shipment.entry===previous.id),
           'Mantenha fornecedor e material da programação vinculada à entrega');
         need(!actual || (same(previous,item) && quantity >= actual),'A programação deve preservar as baixas já registradas');
@@ -212,9 +212,9 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const previous = data.shipments.find(record=>record.id===key);
       need(!key || previous,'Entrega não encontrada');
       if (previous && !allowed(profile,previous)) throw new ForbiddenError('Seu perfil não pode alterar esta entrega');
-      need(!previous?.rejected,'Não é possível editar esta entrega enquanto ela estiver reprovada.');
+      need(!previous?.rejected,'Não é possível editar esta entrega enquanto ela estiver reprovada');
       need(!previous || !data.receipts.some(receipt=>receipt.shipment===key),
-        'Não é possível alterar esta entrega porque existe um recebimento aprovado vinculado.');
+        'Não é possível alterar esta entrega porque existe um recebimento aprovado vinculado');
       const item = scope(data,input,profile);
       const entryId = previous?.entry ?? required(input,'entry','o pedido programado');
       const entry = data.entries.find(e=>e.id===entryId);
@@ -321,7 +321,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
         seen.add(entry.id);
         const balance = round(entry.quantity-received(data,entry.id));
         need(!approvedDelivery || unchanged || close || amount <= balance,
-          'Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente.');
+          'Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente');
         const balanceBefore = unchanged ? unchanged.balanceBefore : balance;
         return {entry:entry.id,quantity:amount,close,balanceBefore};
       });
@@ -356,6 +356,8 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const code = required(input,'code','o código');
       need(!data.materials.some(m=>m.id===code && m!==previous),'Já existe um material com esse código');
       const name = required(input,'name','o material');
+      need(name===previous?.name || name.length<=CATALOG_NAME_LIMIT,
+        `Informe o nome do material com até ${CATALOG_NAME_LIMIT} caracteres`);
       const unit = registeredUnit(input);
       const requestedType = value(input,'type');
       const type = MATERIAL_TYPES.find(type=>type===requestedType);
@@ -393,6 +395,8 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const key = value(input,'id');
       need(!key || data.suppliers.includes(key),'Fornecedor não encontrado');
       const name = required(input,'name','o fornecedor');
+      need(name===key || name.length<=CATALOG_NAME_LIMIT,
+        `Informe o nome do fornecedor com até ${CATALOG_NAME_LIMIT} caracteres`);
       need(!data.suppliers.some(s=>s!==key && s.toLowerCase()===name.toLowerCase()),'Fornecedor já cadastrado');
       const previous = getSupplierDetails(data,key);
       const details:SupplierDetails = {

@@ -1,16 +1,18 @@
 'use client';
+
+import { PaginationButton } from './pagination-button';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { ACCESS_LEVELS, allowed, canManageOperation, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, received, type PlanningData, type MaterialType, type Profile } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
 import { OperationForm, type Operation } from './workspace-forms';
-import { NewNotificationToast, NotificationComposer, NotificationInbox, useNotificationInbox } from './workspace-notifications';
+import { DeleteIssuedNotifications, NewNotificationToast, NotificationComposer, NotificationInbox, useNotificationInbox } from './workspace-notifications';
 import { getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
 
 const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
@@ -38,14 +40,73 @@ const planningMenu = [
   {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
 const administrationMenu: {section:Tab;label?:string;icon:LucideIcon}[] = [
-  {section:'Cadastros',icon:Settings2},{section:'Enviar notificações',label:'Notificações',icon:Bell},
+  {section:'Cadastros',icon:Settings2},{section:'Notificações',icon:Bell},
   {section:'Perfis',icon:Users},{section:'Histórico',icon:History}
 ];
-function canViewTab(tab:Tab,{profile,canManageProfiles}:State) {
+type AccessProfile = Pick<Profile,'role'>;
+function canViewTab(tab:Tab,{profile,canManageProfiles}:{profile:AccessProfile|null;canManageProfiles:boolean}) {
   if (!profile) return false;
   if (tab==='Perfis' || tab==='Histórico') return canManageProfiles;
-  if (tab==='Cadastros' || tab==='Enviar notificações') return hasAdministrationAccess(profile);
+  if (tab==='Cadastros' || tab==='Notificações') return hasAdministrationAccess(profile);
+  if (tab==='Caixa de entrada') return profile.role!=='developer';
   return true;
+}
+type AccessCell = boolean | 'Operar' | 'Consultar' | 'Escopo autorizado';
+function operationAccess(profile:AccessProfile,tab:'Programação'|'Entregas'|'Recebidos'):AccessCell {
+  if (profile.role==='partner' && tab==='Entregas') return 'Escopo autorizado';
+  if (canManageOperation(profile,tab)) return 'Operar';
+  return canViewTab(tab,{profile,canManageProfiles:canManageProfiles(profile)}) && 'Consultar';
+}
+const accessComparison: {label:string;access:(profile:AccessProfile)=>AccessCell}[] = [
+  ...([...planningMenu.map(({label})=>label),...administrationMenu.map(({section})=>section)]).map(tab=>({
+    label:`Acessa a página ${tab}`,
+    access:(profile:AccessProfile)=>canViewTab(tab,{profile,canManageProfiles:canManageProfiles(profile)})
+  })),
+  {label:'Programação',access:profile=>operationAccess(profile,'Programação')},
+  {label:'Entregas',access:profile=>operationAccess(profile,'Entregas')},
+  {label:'Recebidos',access:profile=>operationAccess(profile,'Recebidos')},
+  {label:'Editar e excluir recebimentos',access:profile=>canManageOperation(profile,'Recebidos')},
+  {label:'Excluir programações',access:canManageProfiles},
+  {label:'Exportar relatórios',access:()=>true},
+  {label:'Exportar relatório de zeramento',access:profile=>canManageOperation(profile,'Recebidos')},
+  {label:'Gerenciar grupos de materiais',access:canManageReportGroups},
+  {label:'Gerenciar cadastros',access:hasAdministrationAccess},
+  {label:'Gerenciar perfis',access:canManageProfiles},
+  {label:'Consultar e limpar histórico',access:canManageProfiles},
+  {label:'Enviar notificações manuais',access:hasAdministrationAccess},
+  {label:'Receber notificações por perfil ou nível',access:profile=>profile.role!=='developer'}
+];
+function AccessLevelComparison() {
+  return <section className="panel profile-levels" aria-labelledby="profile-levels-title">
+    <div className="panel-heading"><div>
+      <h2 id="profile-levels-title">Níveis de acesso</h2>
+      <p>Compare as permissões por nível</p>
+    </div></div>
+    <div className="table-scroll access-comparison-scroll" role="region" aria-labelledby="profile-levels-title" tabIndex={0}>
+      <table className="access-comparison" aria-labelledby="profile-levels-title">
+        <thead><tr>
+          <th scope="col"><strong>Permissões</strong></th>
+          {PROFILE_ROLES.map(role=>{
+            const [level,name] = ACCESS_LEVELS[role].label.split(' - ');
+            return <th scope="col" key={role} data-access-role={role}>
+              <small>{level}</small><strong>{name}</strong>
+            </th>;
+          })}
+        </tr></thead>
+        <tbody>{accessComparison.map(({label,access})=><tr key={label}>
+          <th scope="row">{label}</th>
+          {PROFILE_ROLES.map(role=>{
+            const value = access({role});
+            return <td key={role} data-access-role={role}>
+              {value===true ? <span className="access-granted">Sim</span>
+              : value===false ? <><span aria-hidden="true">—</span><span className="visually-hidden">Sem acesso</span></>
+              : <span className={value==='Consultar' ? undefined : 'access-granted'}>{value}</span>}
+            </td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </section>;
 }
 const panelDescriptions: Record<Tab,string> = {
   'Dashboard':'Acompanhe a programação e o andamento das entregas de materiais',
@@ -56,8 +117,8 @@ const panelDescriptions: Record<Tab,string> = {
   'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados',
   'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
   'Histórico':'Consulte quem fez cada alteração no planejamento',
-  'Notificações':'Acompanhe as novidades do planejamento e os comunicados da administração',
-  'Enviar notificações':'Envie notificações para os perfis selecionados'
+  'Notificações':'Envie comunicados e gerencie as notificações emitidas',
+  'Caixa de entrada':'Acompanhe os avisos da plataforma'
 };
 const blank = '—';
 const reportFormats = [
@@ -84,11 +145,11 @@ const nonce = (month:string, diff:number) => {
 };
 const inProgressFilter = 'andamento';
 const planningStatuses = {
-  Pendente:{tone:'planning-pending', option:'Situação pendente'},
-  Parcial:{tone:'planning-partial', option:'Situação parcial'},
-  Atrasado:{tone:'planning-overdue', option:'Situação atrasado'},
-  Entregue:{tone:'planning-delivered', option:'Situação entregue'},
-  Cancelado:{tone:'planning-canceled', option:'Situação cancelado'}
+  Pendente:{tone:'planning-pending'},
+  Parcial:{tone:'planning-partial'},
+  Atrasado:{tone:'planning-overdue'},
+  Entregue:{tone:'planning-delivered'},
+  Cancelado:{tone:'planning-canceled'}
 } as const;
 const weekdayFormatter = new Intl.DateTimeFormat('pt-BR',{weekday:'long',timeZone:'UTC'});
 const materialIcons:Record<MaterialType,LucideIcon> = {
@@ -106,37 +167,84 @@ function MaterialCell({code,material}:{code:string;material?:PlanningData['mater
   const formattedCode = formatCode(code);
   return <td><div className="material-cell"><MaterialIcon type={material?.type}/><div><strong>{material?.name || formattedCode}</strong>{material?.name&&<small>{formattedCode}</small>}</div></div></td>;
 }
+function SupplierCell({supplier,orderKinds}:{supplier:string;orderKinds:OrderType[]}) {
+  return <td className="supplier-cell"><strong>{supplier}</strong>
+    {orderKinds.length>0 && <small>{orderKinds.map(kind=>`Pedido ${orderTypes[kind].toLowerCase()}`).join(' · ')}</small>}
+  </td>;
+}
 function Badge({label,tone}:{label:string;tone:string}) {
   return <span className={'badge '+tone}><i/>{label}</span>;
 }
 function Table({columns,children,empty,emptyLabel='Nenhuma programação para os filtros selecionados',tableClassName}:{columns:string[];children:ReactNode;empty?:boolean;emptyLabel?:string;tableClassName?:string}) {
-  return <div className="table-scroll"><table className={tableClassName}><thead><tr>{columns.map((c,i)=><th key={i} className={c==='Ações'?'actions-heading':undefined}>{c}</th>)}</tr></thead><tbody>
-    {empty ? <tr><td colSpan={columns.length} className="empty">{emptyLabel}</td></tr> : children}
+  const header = useRef<HTMLTableRowElement>(null);
+  const [visibleColumnCount,setVisibleColumnCount] = useState<number>();
+
+  useLayoutEffect(()=>{
+    const row = header.current;
+    const table = row?.closest('table');
+    const scroller = table?.parentElement;
+    if (!row || !table || !scroller) return;
+    const labels = [...row.querySelectorAll<HTMLSpanElement>('.column-label')];
+    if (labels.length<2) return;
+    const edgePadding = 16;
+    const distributeColumns = () => {
+      const visibleLabels = labels.filter(label=>label.getClientRects().length>0);
+      const gapCount = visibleLabels.length-1;
+      if (gapCount<1) return;
+      setVisibleColumnCount(visibleLabels.length===labels.length ? undefined : visibleLabels.length);
+      const widths = visibleLabels.map(label=>label.getBoundingClientRect().width);
+      const occupied = widths.reduce((total,width)=>total+width,2*edgePadding);
+      table.style.setProperty('--table-label-min-width',`${Math.ceil(occupied+32*gapCount)}px`);
+      const minWidth = Number.parseFloat(getComputedStyle(table).minWidth) || 0;
+      // The table's current width can still include column widths from before a resize.
+      const gap = (Math.max(scroller.clientWidth,minWidth)-occupied)/gapCount;
+      visibleLabels.forEach((label,index)=>{
+        const edge = index===0 || index===gapCount;
+        // Split each gap equally between its two neighboring columns.
+        const width = widths[index]+(edge ? edgePadding+gap/2 : gap);
+        label.parentElement!.style.width = `${width}px`;
+      });
+    };
+    distributeColumns();
+    const observer = new ResizeObserver(distributeColumns);
+    observer.observe(scroller);
+    labels.forEach(label=>observer.observe(label));
+    return ()=>observer.disconnect();
+  },[columns.length]);
+
+  return <div className="table-scroll"><table className={tableClassName ? `data-table ${tableClassName}` : 'data-table'}><thead><tr ref={header}>{columns.map((column,index)=><th key={index} scope="col"><span className="column-label">{column}</span></th>)}</tr></thead><tbody>
+    {empty ? <tr><td colSpan={visibleColumnCount ?? columns.length} className="empty">{emptyLabel}</td></tr> : children}
   </tbody></table></div>;
 }
-function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,newestFirst=false,pageSize=10,onPageSizeChange,tableClassName}:{
+const planningPageSizes = [10,20,50,100];
+const catalogPageSizes = [5,20,50,100];
+
+function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,preserveOrder=false,pageSize:controlledPageSize,onPageSizeChange,pageSizeOptions,tableClassName}:{
   label:string;columns:string[];items:T[];emptyLabel?:string;renderRow:(item:T,index:number)=>ReactNode;
-  newestFirst?:boolean;pageSize?:number;onPageSizeChange?:(size:number)=>void;tableClassName?:string;
+  preserveOrder?:boolean;pageSize?:number;onPageSizeChange?:(size:number)=>void;pageSizeOptions?:number[];tableClassName?:string;
 }) {
+  const [localPageSize,setLocalPageSize] = useState(pageSizeOptions?.[0] ?? 10);
+  const pageSize = controlledPageSize ?? localPageSize;
+  const adjustable = Boolean(onPageSizeChange || pageSizeOptions);
   const pageCount = Math.max(1,Math.ceil(items.length/pageSize));
   const [selectedPage,setPage] = useState(1);
   const page = Math.min(selectedPage,pageCount);
   if (page !== selectedPage) setPage(page);
   const offset = (page-1)*pageSize;
   const end = items.length-offset;
-  const pageItems = newestFirst ? items.slice(offset,offset+pageSize) : items.slice(Math.max(0,end-pageSize),end).reverse();
+  const pageItems = preserveOrder ? items.slice(offset,offset+pageSize) : items.slice(Math.max(0,end-pageSize),end).reverse();
   return <>
     <Table columns={columns} empty={!items.length} emptyLabel={emptyLabel} tableClassName={tableClassName}>
       {pageItems.map((item,index)=>renderRow(item,offset+index))}
     </Table>
-    <nav className={onPageSizeChange?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
-      <button type="button" className="button" disabled={page===1} onClick={()=>setPage(page-1)}>Anterior</button>
+    <nav className={adjustable?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
+      <PaginationButton direction="previous" disabled={page===1} onClick={()=>setPage(page-1)}/>
       <span aria-live="polite">Página {page} de {pageCount}</span>
-      <button type="button" className="button" disabled={page===pageCount} onClick={()=>setPage(page+1)}>Próxima</button>
-      {onPageSizeChange&&<label>Itens por página <select value={pageSize} onChange={event=>{
+      <PaginationButton direction="next" disabled={page===pageCount} onClick={()=>setPage(page+1)}/>
+      {adjustable&&<label><span>Itens<span className="pagination-size-suffix"> por página</span></span> <select aria-label="Itens por página" value={pageSize} onChange={event=>{
         setPage(1);
-        onPageSizeChange(Number(event.target.value));
-      }}>{[10,20,50,100].map(size=><option key={size}>{size}</option>)}</select></label>}
+        (onPageSizeChange ?? setLocalPageSize)(Number(event.target.value));
+      }}>{(pageSizeOptions ?? planningPageSizes).map(size=><option key={size}>{size}</option>)}</select></label>}
     </nav>
   </>;
 }
@@ -172,6 +280,13 @@ function RowActions({label,children}:{label:string;children:ReactNode}) {
         if (event.target instanceof Element && event.target.closest('button:not(:disabled)')) event.currentTarget.hidePopover();
       }}>{children}</div>
   </td>;
+}
+function ItemAction({available,showUnavailable,reason,onClick,children,danger=false}:{
+  available:boolean;showUnavailable:boolean;reason:string;onClick:()=>void;children:ReactNode;danger?:boolean;
+}) {
+  if (!available && !showUnavailable) return null;
+  return <button type="button" className={danger?'danger':undefined} disabled={!available}
+    title={available?undefined:reason} onClick={onClick}>{children}</button>;
 }
 function ReportExportLinks({type,month,group}:{type:ReportType;month:string;group?:string}) {
   return reportFormats.map(({format,label})=>{
@@ -240,7 +355,7 @@ export default function Workspace() {
   const [account,setAccount] = useState(false);
   const [mobile,setMobile] = useState(false);
   const [accessPending,setAccessPending] = useState(false);
-  const notifications = useNotificationInbox(state?.data ? state.profile?.email : undefined,tab==='Notificações');
+  const notifications = useNotificationInbox(state?.data && canViewTab('Caixa de entrada',state) ? state.profile?.email : undefined,tab==='Caixa de entrada');
   const recoveryDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     setMovementSearch('');
@@ -388,8 +503,8 @@ export default function Workspace() {
           <h1 id="login-title">{state.demo ? 'Perfil indisponível' : changingPassword ? 'Defina sua nova senha' : 'Acesse sua conta'}</h1>
           <form key={changingPassword ? 'change' : 'login'} noValidate onSubmit={submitAccess} onChange={clearChangedFieldError}>
             {!state.demo && (changingPassword ? <>
-              <p>Substitua a senha temporária para acessar o planejamento</p>
-              <PasswordField label="Nova senha" name="password" autoComplete="new-password" placeholder="Informe a nova senha"/>
+              <p id="new-password-description">Substitua a senha temporária para acessar o planejamento, a senha deve conter de 8 a 50 caracteres contendo número, letra minúscula e maiúscula</p>
+              <PasswordField label="Nova senha" name="password" autoComplete="new-password" placeholder="Informe a nova senha" aria-describedby="new-password-description"/>
               <PasswordField label="Confirme a nova senha" name="confirmation" autoComplete="new-password" placeholder="Repita a nova senha"/>
             </> : <>
               <label>E-mail<input name="email" type="email" autoComplete="username" placeholder="Seu e-mail de trabalho"/></label>
@@ -425,6 +540,9 @@ export default function Workspace() {
       {notification}
     </main>;
   }
+  const showUnavailable = profile.role==='developer';
+  const canReceiveNotifications = canViewTab('Caixa de entrada',state);
+  const canSendNotifications = canViewTab('Notificações',state);
   const canPlan = canManageOperation(profile,'Programação');
   const canDeliver = canManageOperation(profile,'Entregas');
   const canReceive = canManageOperation(profile,'Recebidos');
@@ -457,11 +575,11 @@ export default function Workspace() {
     {label:'Entregas aguardando',value:shipments.filter(shipment=>shipmentSituation(shipment)==='Aguardando').length,caption:'Entregas aguardando aprovação',icon:Truck},
     {label:'Entregas finalizadas',value:receipts.length,caption:'Recebidos com situação aprovado',icon:PackageCheck}
   ];
+  const overview = tab==='Dashboard';
   const planning = tab==='Programação';
-  const entriesWithReceipts = new Set(planning
+  const entriesWithReceipts = new Set(planning || (overview && showUnavailable)
     ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
     : []);
-  const overview = tab==='Dashboard';
   const scheduledView = planning || overview;
   const movementQuery = normalizeSearch(movementSearch);
   const matchingScope = (record:{supplier:string;material:string}) => {
@@ -479,9 +597,12 @@ export default function Workspace() {
     .filter(({label})=>overview || !statusFilter ||
       (statusFilter===inProgressFilter ? label==='Pendente' || label==='Parcial' || label==='Atrasado' : label===statusFilter))
     .sort((a,b)=>a.entry.date.localeCompare(b.entry.date)) : [];
-  const holidays = data.holidays;
+  const holidays = [...data.holidays].sort((a,b)=>
+    Number(a.annual)-Number(b.annual) || b.date.localeCompare(a.date)
+  );
   const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
   const entriesById = new Map(tab==='Entregas' || tab==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
+  const linkedOrderKind = (entryId:string) => getOrderType(entriesById.get(entryId));
   const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
     shipment, situation:shipmentSituation(shipment)
   })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
@@ -507,8 +628,8 @@ export default function Workspace() {
       {!overview&&<FilterField icon={ListFilter}><select aria-label="Filtrar situação" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
         <option value="">Todas situações</option>
         {planning ? <>
-          <option value={inProgressFilter}>Situação andamento</option>
-          {Object.entries(planningStatuses).map(([label,{option}])=><option key={label} value={label}>{option}</option>)}
+          <option value={inProgressFilter}>Andamento</option>
+          {Object.keys(planningStatuses).map(label=><option key={label} value={label}>{label}</option>)}
         </> : Object.keys(receiptStatuses).map(option=><option key={option}>{option}</option>)}
       </select></FilterField>}
     </div>;
@@ -517,7 +638,7 @@ export default function Workspace() {
   const canDeletePlanning = state.canManageProfiles;
   const planningData = data;
   function planningTable() {
-    const columns = ['Entrega','Material','Fornecedor','Tipo de pedido','Programado','Recebido','Pendente','Faturado','Situação','Ações'];
+    const columns = ['Entrega','Material','Fornecedor','Programado','Recebido','Pendente','Faturado','Situação','Ações'];
     const renderRow = ({entry:e,actual,label}:typeof ordered[number])=>{
         const material=materials.get(e.material);
         const balance = planningBalance(e,actual);
@@ -525,35 +646,43 @@ export default function Workspace() {
         const invoiced = invoicedEntries.has(e.id);
         const urgent = getOrderType(e)==='urgent' && !invoiced;
         const linked = canPlan && hasPlanningLinks(planningData,e.id);
-        const canDeleteEntry = canDeletePlanning && e.canceled && !linked;
+        const canDeleteEntry = canDeletePlanning && Boolean(e.canceled) && !linked;
         const openEntry = !e.canceled && !e.closed && label!=='Entregue';
         const canEditEntry = canPlan && openEntry;
         const canRegisterDelivery = openEntry && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
         const canRegisterReceipt = openEntry && (planning || canPlan) && canReceive;
         const canViewDetails = label==='Entregue' && hasReceipts;
         return <tr key={e.id} className={urgent?'urgent-planning-entry':undefined}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>
-          <td>{e.supplier}</td><td>{orderTypes[getOrderType(e)]}</td>
+          <SupplierCell supplier={e.supplier} orderKinds={[getOrderType(e)]}/>
           {quantityCell(e.quantity,material?.unit)}
           {quantityCell(actual,material?.unit)}
           {quantityCell(balance,material?.unit)}
           <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          {canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
-            {canViewDetails&&<button type="button" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</button>}
-            {invoiced&&<button type="button" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:e.id})}>Ver faturamento</button>}
-            {canEditEntry&&<button type="button" onClick={()=>setOperation({kind:'entry',id:e.id})}>Editar programação</button>}
-            {canRegisterDelivery&&<button type="button" onClick={()=>setOperation({kind:'shipment',entryId:e.id})}>Registrar entrega</button>}
-            {canRegisterReceipt&&<button type="button" onClick={()=>registerPlanningReceipt(e.id)}>Registrar recebido</button>}
-            {canEditEntry&&!linked&&<button type="button" className="danger" onClick={()=>setOperation({kind:'cancel',id:e.id})}>Cancelar programação</button>}
-            {canPlan&&e.canceled&&<button type="button" onClick={()=>setOperation({kind:'undoCancel',id:e.id})}>Anular cancelamento</button>}
-            {canDeleteEntry&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</button>}
+          {showUnavailable || canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
+            <ItemAction available={showUnavailable ? entriesWithReceipts.has(e.id) : canViewDetails} showUnavailable={showUnavailable}
+              reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</ItemAction>
+            <ItemAction available={invoiced} showUnavailable={showUnavailable}
+              reason="Nenhum faturamento registrado" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:e.id})}>Ver faturamento</ItemAction>
+            <ItemAction available={canEditEntry} showUnavailable={showUnavailable}
+              reason="Programação encerrada, concluída ou cancelada" onClick={()=>setOperation({kind:'entry',id:e.id})}>Editar programação</ItemAction>
+            <ItemAction available={canRegisterDelivery} showUnavailable={showUnavailable}
+              reason="Programação sem saldo disponível" onClick={()=>setOperation({kind:'shipment',entryId:e.id})}>Registrar entrega</ItemAction>
+            <ItemAction available={canRegisterReceipt} showUnavailable={showUnavailable}
+              reason="Programação sem saldo disponível" onClick={()=>registerPlanningReceipt(e.id)}>Registrar recebido</ItemAction>
+            <ItemAction available={canEditEntry && !linked} showUnavailable={showUnavailable} danger
+              reason="O cancelamento exige uma programação em aberto e sem vínculos" onClick={()=>setOperation({kind:'cancel',id:e.id})}>Cancelar programação</ItemAction>
+            <ItemAction available={canPlan && Boolean(e.canceled)} showUnavailable={showUnavailable}
+              reason="A programação precisa estar cancelada" onClick={()=>setOperation({kind:'undoCancel',id:e.id})}>Anular cancelamento</ItemAction>
+            <ItemAction available={canDeleteEntry} showUnavailable={showUnavailable} danger
+              reason="A exclusão exige uma programação cancelada e sem vínculos" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
           </RowActions> : <td/>}
         </tr>;
     };
     if (planning) return <PaginatedTable key={paginationKey}
-      label="programação do mês" columns={columns} items={ordered} newestFirst renderRow={renderRow} tableClassName="movement-table planning-entries-table"
+      label="programação do mês" columns={columns} items={ordered} preserveOrder renderRow={renderRow} tableClassName="movement-table planning-month-table"
       pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}/>;
-    return <Table columns={columns} tableClassName="movement-table planning-entries-table" empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados">{ordered.map(renderRow)}</Table>;
+    return <Table columns={columns} tableClassName="movement-table planning-month-table" empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados">{ordered.map(renderRow)}</Table>;
   }
   const history = tab==='Histórico' ? data.history : [];
   const authorQuery = normalizeSearch(historyFilters.author);
@@ -589,13 +718,13 @@ export default function Workspace() {
     <div>
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Abrir navegação" onClick={()=>setMobile(true)}><Menu size={20}/></button><span>Planejamento</span><ChevronRight size={14}/><strong>{tab}</strong></div><div className="top-actions">
         {state.demo && <span className="environment"><i/> Demonstração</span>}
-        <Link className="icon-button notification-bell" href={workspacePath('Notificações')}
-          aria-current={tab==='Notificações' ? 'page' : undefined}
-          aria-label={notifications.unreadCount ? `Notificações, ${notifications.unreadCount} não ${notifications.unreadCount===1?'lida':'lidas'}` : 'Notificações'}
-          title="Notificações">
+        {canReceiveNotifications && <Link className="icon-button notification-bell" href={workspacePath('Caixa de entrada')}
+          aria-current={tab==='Caixa de entrada' ? 'page' : undefined}
+          aria-label={notifications.unreadCount ? `Caixa de entrada, ${notifications.unreadCount} ${notifications.unreadCount===1?'mensagem não lida':'mensagens não lidas'}` : 'Caixa de entrada'}
+          title="Caixa de entrada">
           <Bell size={20} aria-hidden="true"/>
           {notifications.unreadCount>0 && <span aria-hidden="true">{notifications.unreadCount>99 ? '99+' : notifications.unreadCount}</span>}
-        </Link>
+        </Link>}
       </div></header>
       <main className="content">
         <div className="page-heading"><div><h1>{tab}</h1><p>{panelDescriptions[tab]}</p></div>
@@ -604,20 +733,26 @@ export default function Workspace() {
             {scheduledView && canPlan && <button className="button primary" onClick={()=>setOperation({kind:'entryMonth'})}><Plus size={17}/> Nova programação</button>}
             {tab==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
             {tab==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
+            {tab==='Notificações' && canSendNotifications && <DeleteIssuedNotifications key={profile.email} onDeleted={count=>{
+              void notifications.refresh();
+              setToast({type:'success',title:count===0?'Nenhuma notificação no período':'Exclusão concluída',
+                description:count===0?'Nenhuma notificação emitida corresponde às datas selecionadas'
+                  : count===1?'1 notificação foi excluída':`${count} notificações foram excluídas`});
+            }}/>}
             {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>
         </div>
-        {tab==='Notificações' && <NotificationInbox key={profile.email} {...notifications} onOpen={openNotification}/>}
-        {tab==='Enviar notificações' && <NotificationComposer key={profile.email}
+        {tab==='Notificações' && canSendNotifications && <NotificationComposer key={profile.email}
           onError={description=>setToast({type:'error',title:'Confira os dados da notificação',description})}
           onSent={recipientCount=>setToast({type:'success',title:'Notificação enviada',description:recipientCount===1
             ? 'O comunicado foi enviado para 1 perfil'
             : `O comunicado foi enviado para ${recipientCount} perfis`})}/>}
+        {tab==='Caixa de entrada' && canReceiveNotifications && <NotificationInbox key={profile.email} {...notifications} onOpen={openNotification}/>}
         {tab==='Dashboard' && <>
           <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO DO MÊS</span><h2>{monthLabel(month)}</h2><p>{pendingCount ? `${pendingCount} ${pendingCount===1 ? 'programação' : 'programações'} com situação em andamento` : 'Nenhuma programação pendente neste mês'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
           <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon})=><article key={label} className="metric"><span className="metric-icon"><Icon size={19} aria-hidden="true"/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
         </>}
-        {scheduledView&& <section className="panel">
+        {scheduledView&& <section className={planning?'panel movement-panel':'panel'}>
           <div className="panel-heading">
             <div>
               <h2>{overview?'Entregas de hoje':'Programação do mês'}</h2>
@@ -630,69 +765,77 @@ export default function Workspace() {
           {planningTable()}
           {!planning&&<div className="panel-footer"><span>{ordered.length} {ordered.length===1?'registro':'registros'}</span><button className="text-button" onClick={()=>{setMonth(today.slice(0,7));go('Programação');}}>Ver programação completa <ArrowRight size={15}/></button></div>}
         </section>}
-        {tab==='Entregas'&& <section className="panel">
+        {tab==='Entregas'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Entregas registradas</h2>
-              <p>Consulte as entregas informadas</p>
+              <p>Acompanhe a situação das entregas</p>
             </div>
             {toolbar()}
           </div>
-          <PaginatedTable key={paginationKey} label="entregas" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Tipo de pedido','Quantidade na nota fiscal','Número da nota fiscal','Número do frete','Situação','Ações']}
-            items={deliveryRows} newestFirst renderRow={({shipment:s,situation})=>
-              <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>
-                <td>{orderTypes[getOrderType(entriesById.get(s.entry))]}</td>
+          <PaginatedTable key={paginationKey} label="entregas" tableClassName="movement-table delivery-receipt-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número da nota fiscal','Número do frete','Situação','Ações']}
+            items={deliveryRows} preserveOrder renderRow={({shipment:s,situation})=>
+              <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
                 {quantityCell(s.quantity,s.unit)}<td>{s.nf||blank}</td><td>{s.freight||blank}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
-                {situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
-                  {situation==='Aprovado'&&<button type="button" onClick={()=>{
+                {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
+                  <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
                     const receipt = data.receipts.find(record=>record.shipment===s.id);
                     if (receipt) setOperation({kind:'receiptDetails',id:receipt.id});
-                  }}>Ver detalhes</button>}
-                  {situation==='Aguardando'&&<button type="button" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:s.entry})}>Ver faturamento</button>}
-                  {situation==='Aguardando'&&canDeliver&&<button type="button" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</button>}
-                  {situation!=='Aprovado'&&canDeliver&&<button type="button" className="danger" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</button>}
+                  }}>Ver detalhes</ItemAction>
+                  <ItemAction available={situation==='Aguardando'} showUnavailable={showUnavailable}
+                    reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:s.entry})}>Ver faturamento</ItemAction>
+                  <ItemAction available={situation==='Aguardando' && canDeliver} showUnavailable={showUnavailable}
+                    reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</ItemAction>
+                  <ItemAction available={situation!=='Aprovado' && canDeliver} showUnavailable={showUnavailable} danger
+                    reason="A entrega possui recebimento aprovado" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</ItemAction>
                 </RowActions> : <td/>}
               </tr>}/>
         </section>}
-        {tab==='Recebidos'&& <section className="panel">
+        {tab==='Recebidos'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Materiais recebidos</h2>
-              <p>Confira as entregas pendentes e os recebimentos registrados</p>
+              <p>Consulte os recebidos informados</p>
             </div>
             {toolbar()}
           </div>
-          <PaginatedTable key={paginationKey} label="recebidos" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Tipo de pedido','Quantidade na nota fiscal','Quantidade final','Número da nota fiscal','Número do frete','Situação','Ações']}
+          <PaginatedTable key={paginationKey} label="recebidos" tableClassName="movement-table delivery-receipt-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Quantidade final','Número da nota fiscal','Número do frete','Situação','Ações']}
             emptyLabel="Nenhum recebimento para os filtros selecionados"
-            items={receiptRows} newestFirst renderRow={row=>{
-              if ('shipment' in row) {
-                const s = row.shipment;
-                return <tr key={s.id}><DateCell date={row.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><td>{s.supplier}</td>
-                  <td>{orderTypes[getOrderType(entriesById.get(s.entry))]}</td>{quantityCell(s.quantity,s.unit)}<td>{blank}</td><td>{s.nf||blank}</td><td>{s.freight||blank}</td>
-                  <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-                  {canReceive ? <RowActions label="Ações da entrega">
-                    {row.situation==='Aguardando' && <>
-                      <button type="button" onClick={()=>setOperation({kind:'receipt',shipmentId:s.id})}>Aprovar entrega</button>
-                      <button type="button" onClick={()=>setOperation({kind:'rejectShipment',id:s.id})}>Reprovar entrega</button>
-                    </>}
-                    {row.situation==='Reprovado'&&<button type="button" onClick={()=>setOperation({kind:'undoShipmentRejection',id:s.id})}>Desfazer reprovação</button>}
-                  </RowActions> : <td/>}
-                </tr>;
-              }
-              const r = row.receipt;
-              const receiptOrderTypes = new Set(r.allocations.map(allocation=>orderTypes[getOrderType(entriesById.get(allocation.entry))]));
-              return <tr key={r.id}><DateCell date={r.date}/><MaterialCell code={r.material} material={materials.get(r.material)}/><td>{r.supplier}</td>
-              <td>{[...receiptOrderTypes].join(', ') || blank}</td>{quantityCell(r.quantity,r.unit)}{quantityCell(r.converted,materials.get(r.material)?.unit)}<td>{r.nf||blank}</td><td>{r.freight||blank}</td>
-              <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-              <RowActions label="Ações do recebimento">
-                <button type="button" onClick={()=>setOperation({kind:'receiptDetails',id:r.id})}>Ver detalhes</button>
-                {canReceive&&<>
-                  <button type="button" onClick={()=>setOperation({kind:'receipt',id:r.id})}>Editar recebido</button>
-                  <button type="button" className="danger" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r.id})}>Excluir recebido</button>
-                </>}
-              </RowActions></tr>;
+            items={receiptRows} preserveOrder renderRow={row=>{
+              const r = 'receipt' in row ? row.receipt : undefined;
+              const movement = 'shipment' in row ? row.shipment : row.receipt;
+              const awaiting = !r && row.situation==='Aguardando';
+              const rejected = !r && row.situation==='Reprovado';
+              const canViewReceipt = Boolean(r);
+              const orderKinds = 'shipment' in row ? [linkedOrderKind(row.shipment.entry)] :
+                [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
+              return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
+                <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>{quantityCell(movement.quantity,movement.unit)}
+                {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
+                <td>{movement.nf||blank}</td><td>{movement.freight||blank}</td>
+                <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
+                {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
+                  {(!r || showUnavailable) && <>
+                    <ItemAction available={awaiting} showUnavailable={showUnavailable}
+                      reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'receipt',shipmentId:movement.id})}>Aprovar entrega</ItemAction>
+                    <ItemAction available={awaiting} showUnavailable={showUnavailable}
+                      reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'rejectShipment',id:movement.id})}>Reprovar entrega</ItemAction>
+                    <ItemAction available={rejected} showUnavailable={showUnavailable}
+                      reason="A entrega precisa estar reprovada" onClick={()=>setOperation({kind:'undoShipmentRejection',id:movement.id})}>Desfazer reprovação</ItemAction>
+                  </>}
+                  <ItemAction available={canViewReceipt} showUnavailable={showUnavailable}
+                    reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'receiptDetails',id:r?.id})}>Ver detalhes</ItemAction>
+                  {canReceive && <>
+                    <ItemAction available={Boolean(r)} showUnavailable={showUnavailable}
+                      reason="Nenhum recebimento registrado"
+                      onClick={()=>setOperation({kind:'receipt',id:r?.id})}>Editar recebido</ItemAction>
+                    <ItemAction available={Boolean(r)} showUnavailable={showUnavailable} danger
+                      reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r?.id})}>Excluir recebido</ItemAction>
+                  </>}
+                </RowActions> : <td/>}
+              </tr>;
             }}/>
         </section>}
         {tab==='Relatórios'&&canViewTab(tab,state)&& <div className="report-grid">
@@ -754,7 +897,7 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo material
               </button>
             </div>
-            <PaginatedTable label="materiais" columns={['Código','Material','Unidade','Tipo','Ações']} items={data.materials} emptyLabel="Nenhum material cadastrado"
+            <PaginatedTable label="materiais" tableClassName="catalog-materials" pageSizeOptions={catalogPageSizes} columns={['Código','Nome do material','Unidade','Tipo','Ações']} items={data.materials} emptyLabel="Nenhum material cadastrado"
               renderRow={m=><tr key={m.id}>
                 <td>{formatCode(m.id)}</td><td><strong>{m.name}</strong></td><td>{m.unit}</td><td><span className="material-cell"><MaterialIcon type={m.type}/><span>{m.type}</span></span></td>
                 <CatalogActions operation={{kind:'material',id:m.id}} label={`material ${m.name} (${formatCode(m.id)})`} onOpen={setOperation}/>
@@ -770,7 +913,7 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo fornecedor
               </button>
             </div>
-            <PaginatedTable label="fornecedores" columns={['Código','Nome do fornecedor','Nome do responsável','E-mail','Contato','Ações']} items={data.suppliers} emptyLabel="Nenhum fornecedor cadastrado"
+            <PaginatedTable label="fornecedores" tableClassName="catalog-suppliers" pageSizeOptions={catalogPageSizes} columns={['Código','Nome do fornecedor','Nome do responsável','E-mail','Contato','Ações']} items={data.suppliers} emptyLabel="Nenhum fornecedor cadastrado"
               renderRow={name=>{
                 const details = getSupplierDetails(data,name);
                 return <tr key={name}>
@@ -787,14 +930,15 @@ export default function Workspace() {
                 <p>Gerencie as conversões</p>
               </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'conversion'})}>
-                <Plus size={16} aria-hidden="true"/> Cadastrar conversão
+                <Plus size={16} aria-hidden="true"/> Nova conversão
               </button>
             </div>
-            <PaginatedTable label="conversões" columns={['Fornecedor','Material','Unidade do fornecedor','Fator','Operação','Ações']} items={data.conversions} emptyLabel="Nenhuma conversão cadastrada"
+            <PaginatedTable label="conversões" tableClassName="catalog-conversions" pageSizeOptions={catalogPageSizes} columns={['Fornecedor','Material','Unidade do fornecedor','Fator','Operação','Ações']} items={data.conversions} emptyLabel="Nenhuma conversão cadastrada"
               renderRow={({supplier,material,unit,operation,factor})=>{
                 const materialName = materials.get(material)?.name || formatCode(material);
                 return <tr key={JSON.stringify([supplier,material])}>
-                  <td>{supplier}</td><td>{materialName}</td><td>{unit}</td><td>{fmt(factor,8)}</td><td>{operation==='divide'?'Divisão':'Multiplicação'}</td>
+                  <td>{supplier}</td><td>{materialName}</td>
+                  <td>{unit}</td><td>{fmt(factor,8)}</td><td>{operation==='divide'?'Divisão':'Multiplicação'}</td>
                   <CatalogActions operation={{kind:'conversion',scope:{supplier,material}}} label={`conversão de ${supplier} para ${materialName} (${formatCode(material)})`} onOpen={setOperation}/>
                 </tr>;
               }}/>
@@ -809,23 +953,25 @@ export default function Workspace() {
                 <Plus size={16} aria-hidden="true"/> Novo feriado
               </button>
             </div>
-            <PaginatedTable label="feriados" columns={['Recorrência','Data','Nome do feriado','Ações']} items={holidays} emptyLabel="Nenhum feriado cadastrado"
+            <PaginatedTable label="feriados" tableClassName="catalog-holidays" pageSizeOptions={catalogPageSizes} columns={['Nome do feriado','Data','Recorrência','Ações']} items={holidays} preserveOrder emptyLabel="Nenhum feriado cadastrado"
               renderRow={holiday=>{
-                const action = holiday.active ? 'Desativar feriado' : 'Reativar feriado';
                 return <tr key={holiday.date}>
-                  <td>{holiday.annual?'Todos os anos':'Data única'}</td>
-                  <td><time dateTime={holiday.date}>{dateLabel(holiday.date)}</time></td>
                   <td><strong>{holiday.description}</strong></td>
+                  <td><time dateTime={holiday.date}>{dateLabel(holiday.date)}</time></td>
+                  <td>{holiday.annual?'Todos os anos':'Data única'}</td>
                   <CatalogActions operation={{kind:'holiday',id:holiday.date}} label={`feriado de ${dateLabel(holiday.date)}`} onOpen={setOperation}>
-                    <button type="button" onClick={()=>setOperation({kind:'setHolidayActive',id:holiday.date,active:!holiday.active})}>{action}</button>
+                    <ItemAction available={holiday.active} showUnavailable={showUnavailable} reason="O feriado já está inativo"
+                      onClick={()=>setOperation({kind:'setHolidayActive',id:holiday.date,active:false})}>Desativar feriado</ItemAction>
+                    <ItemAction available={!holiday.active} showUnavailable={showUnavailable} reason="O feriado já está ativo"
+                      onClick={()=>setOperation({kind:'setHolidayActive',id:holiday.date,active:true})}>Reativar feriado</ItemAction>
                   </CatalogActions>
                 </tr>;
               }}/>
           </section>
         </div>}
         {tab==='Perfis'&&canViewTab(tab,state)&& <>
-          <section className="panel catalog-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Gerencie os perfis</p></div></div>
-            <PaginatedTable label="perfis de acesso" columns={['Perfil','E-mail','Tipo','Ações']} items={data.profiles} emptyLabel="Nenhum perfil cadastrado" renderRow={p=>{
+          <section className="panel catalog-table profiles-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Gerencie os perfis</p></div></div>
+            <PaginatedTable label="perfis de acesso" columns={['Nome do perfil','E-mail','Nível de acesso','Ações']} items={data.profiles} emptyLabel="Nenhum perfil cadastrado" renderRow={p=>{
               const {active} = p;
               const ownProfile = profile.email===p.email;
               const accessAction = active ? 'Desativar acesso' : 'Reativar acesso';
@@ -835,20 +981,15 @@ export default function Workspace() {
                   <button type="button" onClick={()=>setOperation({kind:'profile',id:p.email})}>Editar perfil</button>
                   {!state.demo&&<button type="button" onClick={()=>setOperation({kind:'resetPassword',id:p.email})}>Redefinir senha</button>}
                   <button type="button" disabled={ownProfile} onClick={()=>setOperation({kind:'setProfileActive',id:p.email,active:!active})}>{accessAction}</button>
+                  {showUnavailable && <button type="button" disabled title={active?'O perfil já está ativo':'O perfil já está inativo'}>
+                    {active?'Reativar acesso':'Desativar acesso'}
+                  </button>}
                   <button type="button" className="danger" disabled={ownProfile} onClick={()=>setOperation({kind:'revoke',id:p.email})}>Revogar acesso</button>
                 </RowActions>
               </tr>;
             }}/>
           </section>
-          <section className="panel profile-levels" aria-labelledby="profile-levels-title">
-            <div className="panel-heading"><div>
-              <h2 id="profile-levels-title">Níveis de acesso</h2>
-              <p>Leia a descrição dos níveis de acesso para entender o que eles concedem</p>
-            </div></div>
-            <ul className="panel-body" role="list">
-              {Object.values(ACCESS_LEVELS).map(({label,description})=><li key={label}><strong>{label}:</strong> {description}</li>)}
-            </ul>
-          </section>
+          <AccessLevelComparison/>
         </>}
         {tab==='Histórico'&&canViewTab(tab,state)&& <section className="panel history-table">
           <div className="panel-heading">
@@ -871,7 +1012,7 @@ export default function Workspace() {
           </div>
           <PaginatedTable key={JSON.stringify(historyFilters)} label="histórico"
             columns={['Data e hora','Responsável','Tipo','Alteração','Ações']}
-            items={filteredHistory} newestFirst
+            items={filteredHistory} preserveOrder
             renderRow={record=><tr key={record.id}>
               <td>{timeLabel(record.date)}</td><td><strong>{record.author}</strong></td><td>{record.category}</td><td>{record.detail}</td>
               <RowActions label={`Ações do registro de ${record.author} em ${timeLabel(record.date)}`}>
@@ -882,7 +1023,7 @@ export default function Workspace() {
       </main>
     </div>
     {((!operation && notification) || notifications.arrivals) && <div className="workspace-alerts">
-      {notifications.arrivals && <NewNotificationToast items={notifications.arrivals} onDismiss={notifications.dismissArrivals}/>}
+      {canReceiveNotifications && notifications.arrivals && <NewNotificationToast items={notifications.arrivals} onDismiss={notifications.dismissArrivals}/>}
       {!operation && notification}
     </div>}
     {operation && <OperationForm operation={operation} profile={profile} data={data} month={month} demo={state.demo}

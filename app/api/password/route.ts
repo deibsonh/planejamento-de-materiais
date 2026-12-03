@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isConfiguredAdmin, demo, identify, load, mutate, sameOrigin, UserError } from '@/lib/server';
-import { hasPassword, issueSession, makeCredential } from '@/lib/passwords';
+import { newPasswordInput } from '@/lib/password-input';
+import { issueSession, makeCredential } from '@/lib/passwords';
 
-const passwordInput = z.object({password:z.string().refine(hasPassword)});
+const passwordInput = z.object({password:newPasswordInput});
 
 export async function POST(request:Request) {
   if (demo || !sameOrigin(request)) return NextResponse.json({error:'Operação indisponível'},{status:403});
   const parsed = passwordInput.safeParse(await request.json().catch(()=>null));
   if (!parsed.success) {
-    return NextResponse.json({error:'Informe a nova senha'},{status:400});
+    return NextResponse.json({error:parsed.error.issues[0].message},{status:400});
   }
   try {
     const {data,credentials} = await load();

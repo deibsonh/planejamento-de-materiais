@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { hasPassword, makeCredential } from '@/lib/passwords';
+import { temporaryPasswordInput } from '@/lib/password-input';
+import { makeCredential } from '@/lib/passwords';
 import { apply, operationInput, profileActions } from '@/lib/actions';
 import { canManageProfiles, canManageReportGroups, hasAdministrationAccess, hasOperationalAccess, scopePlanningData, type Data, type PlanningData, type Profile } from '@/lib/model';
 import { sameOrigin, demo, ForbiddenError, identify, isBootstrapAdmin, isConfiguredAdmin, load, mutate, UserError } from '@/lib/server';
 
 function visible({bootstrapAccount: _bootstrapAccount,notifications: _notifications,...data}:Data,profile:Profile):PlanningData {
-  if (canManageProfiles(profile)) return {...data,profiles:data.profiles.filter(p=>!isBootstrapAdmin(p.email))};
+  if (canManageProfiles(profile)) return {...data,profiles:data.profiles.filter(p=>!isBootstrapAdmin(p.email) && p.role!=='developer')};
   const restricted = {...data,history:[],profiles:[],
     supplierDetails:hasAdministrationAccess(profile) ? data.supplierDetails : {},
     pdfMaterialGroups:canManageReportGroups(profile) ? data.pdfMaterialGroups : []};
@@ -42,9 +43,9 @@ export async function POST(request: Request) {
       if (!canManageProfiles(actor)) throw new ForbiddenError('Seu perfil não pode gerenciar perfis de acesso');
     }
     const needsPassword = !demo && (action==='resetPassword' || (action==='profile' && !key));
-    const password = needsPassword && hasPassword(input.password) ? input.password : null;
-    if (needsPassword && password === null) throw new UserError('Informe a senha temporária');
-    const credential = password === null ? null : await makeCredential(password,true);
+    const password = needsPassword ? temporaryPasswordInput.safeParse(input.password) : null;
+    if (password && !password.success) throw new UserError(password.error.issues[0].message);
+    const credential = password ? await makeCredential(password.data,true) : null;
     const renamedVersion = action==='profile' && key && key!==email ? randomUUID() : null;
     delete input.password;
     await mutate((data,profile,credentials)=>{

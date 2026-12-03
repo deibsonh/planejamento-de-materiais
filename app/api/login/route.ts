@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { countLoginAttempt, sameOrigin, demo, isConfiguredAdmin, load } from '@/lib/server';
-import { adminEmail, hasPassword, issueSession, loginCredential, sessionVersion, verifyAdmin, verifyPassword } from '@/lib/passwords';
+import { hasPassword, issueSession, loginCredential, sessionVersion, verifyAdmin, verifyPassword } from '@/lib/passwords';
 
 const loginInput = z.object({email:z.string().trim().toLowerCase().default(''),password:z.string().optional()});
 
@@ -14,25 +14,23 @@ export async function POST(request:Request) {
   const {email,password} = parsed.data;
   try {
     const {data,credentials} = await load();
-    const hasActiveProfile = data.profiles.some(p=>p.email===email && p.active);
+    const hasActiveProfile = data.profiles.some(p=>p.email===email && p.active && p.role!=='developer');
     if (demo) {
       if (email && !hasActiveProfile) return NextResponse.json({error:'Selecione um perfil ativo'},{status:400});
       (await cookies()).set('planning-demo-profile',email,{httpOnly:true,sameSite:'lax',path:'/'});
       return NextResponse.json({ok:true});
     }
     if (!email || !hasPassword(password)) return invalid();
-    const admin = data.bootstrapAccount ? email===data.bootstrapAccount.email : isConfiguredAdmin(email);
-    const sessionEmail = admin ? adminEmail() : email;
-    if (!admin && isConfiguredAdmin(email)) return invalid();
-    const version = sessionVersion(sessionEmail,credentials);
+    const admin = isConfiguredAdmin(email);
+    const version = sessionVersion(email,credentials);
     if (!version || (!admin && !hasActiveProfile)) return invalid();
-    if (!await countLoginAttempt(sessionEmail)) {
+    if (!await countLoginAttempt(email)) {
       return NextResponse.json({error:'Muitas tentativas — aguarde alguns minutos e tente novamente'},{status:429});
     }
-    const credential = loginCredential(sessionEmail,credentials);
+    const credential = loginCredential(email,credentials);
     const valid = credential ? await verifyPassword(password,credential.hash) : admin && verifyAdmin(password);
     if (!valid) return invalid();
-    await issueSession(sessionEmail,version,request);
+    await issueSession(email,version,request);
     return NextResponse.json({ok:true});
   } catch {
     return NextResponse.json({error:'Não foi possível iniciar a sessão — tente novamente'},{status:503});

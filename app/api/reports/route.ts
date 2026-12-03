@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const {data, credentials} = await load();
     const profile = await identify(data, credentials);
-    if (!profile) return new Response('Seu perfil não pode exportar relatórios.', {status: 403});
+    if (!profile) return new Response('Seu perfil não pode exportar relatórios', {status: 403});
 
     const params = new URL(request.url).searchParams;
     const type = params.get('type') ?? '';
@@ -24,18 +24,18 @@ export async function GET(request: Request) {
     const month = params.get('month') ?? '';
     if (!Object.hasOwn(REPORTS, type) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
       (format !== 'pdf' && format !== 'png' && format !== 'csv')) {
-      return new Response('Informe o relatório, o mês e o formato da exportação.', {status: 400});
+      return new Response('Informe o relatório, o mês e o formato da exportação', {status: 400});
     }
 
     const reportType = type as ReportType;
     if (reportType === 'zeramento' && !canManageOperation(profile, 'Recebidos')) {
-      return new Response('Seu perfil não pode exportar este relatório.', {status: 403});
+      return new Response('Seu perfil não pode exportar este relatório', {status: 403});
     }
 
     const reportData = scopePlanningData(data, profile);
     const groupId = canManageReportGroups(profile) ? params.get('group') : null;
     const group = groupId ? getPdfMaterials(reportData, groupId) : undefined;
-    if (groupId && !group) return new Response('Grupo de materiais indisponível.', {status: 404});
+    if (groupId && !group) return new Response('Grupo de materiais indisponível', {status: 404});
 
     let body: string | ArrayBuffer;
     if (reportType === 'mensal') {
@@ -57,6 +57,6 @@ export async function GET(request: Request) {
     }});
   } catch (error) {
     console.error(error);
-    return new Response('Não foi possível exportar o relatório.', {status: 500});
+    return new Response('Não foi possível exportar o relatório', {status: 500});
   }
 }

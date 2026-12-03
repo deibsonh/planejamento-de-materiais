@@ -1,7 +1,8 @@
 'use client';
 
+import { PaginationButton } from './pagination-button';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { notificationContentInput } from '@/lib/notification-input';
+import { deleteIssuedNotificationsInput, notificationContentInput } from '@/lib/notification-input';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { ArrowRight, Bell, BellRing, CalendarDays, Check, CheckCheck, Mail, PackageCheck, Send, Trash2, Truck, X } from 'lucide-react';
 import {
@@ -22,6 +23,7 @@ type InboxAction =
   | {action:'readNotifications'|'deleteNotifications'};
 
 type NotificationRequest = InboxAction
+  | ReturnType<typeof deleteIssuedNotificationsInput.parse>
   | {action:'sendNotification'; title:string; message:string; audience:NotificationAudience; requestId?:string};
 
 async function notificationRequest<T>(query:string,options:RequestInit={}):Promise<T> {
@@ -158,7 +160,7 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
 
   return <section className="panel notification-inbox" aria-labelledby="inbox-title">
     <div className="panel-heading">
-      <div><h2 id="inbox-title">Caixa de entrada</h2>
+      <div><h2 id="inbox-title">Mensagens recebidas</h2>
         {data && <p>{data.unreadCount} {data.unreadCount===1 ? 'mensagem não lida' : 'mensagens não lidas'}</p>}
       </div>
       {Boolean(data?.unreadCount) && <button className="button" type="button" disabled={pending} onClick={()=>void changeInbox({action:'readNotifications'})}>
@@ -209,9 +211,9 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
       })}
     </ul>}
     {data && data.pageCount>1 && <nav className="catalog-pagination" aria-label="Paginação de notificações">
-      <button className="button" type="button" disabled={data.page===1 || pending} onClick={()=>selectPage(data.page-1)}>Anterior</button>
+      <PaginationButton direction="previous" disabled={data.page===1 || pending} onClick={()=>selectPage(data.page-1)}/>
       <span>Página {data.page} de {data.pageCount}</span>
-      <button className="button" type="button" disabled={data.page===data.pageCount || pending} onClick={()=>selectPage(data.page+1)}>Próxima</button>
+      <PaginationButton direction="next" disabled={data.page===data.pageCount || pending} onClick={()=>selectPage(data.page+1)}/>
     </nav>}
   </section>;
 }
@@ -221,6 +223,65 @@ const audienceOptions = {
   profiles:'Perfis específicos',
   roles:'Níveis de acesso'
 } as const;
+
+export function DeleteIssuedNotifications({onDeleted}:{onDeleted:(count:number)=>void}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending,setPending] = useState(false);
+  const [error,setError] = useState('');
+
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const form = event.currentTarget;
+    clearFormFieldErrors(form);
+    const fields = new FormData(form);
+    const input = deleteIssuedNotificationsInput.safeParse({action:'deleteIssuedNotifications',start:fields.get('start'),end:fields.get('end')});
+    if (!input.success) {
+      const issue = input.error.issues[0];
+      highlightFormField(form,String(issue.path[0]));
+      setError(issue.message);
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const {deletedCount} = await updateNotifications<{deletedCount:number}>(input.data);
+      dialog.current?.close();
+      form.reset();
+      onDeleted(deletedCount);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <>
+    <button className="button primary delete-issued-button" type="button" onClick={()=>{setError('');dialog.current?.showModal();}}>
+      <Trash2 size={16} aria-hidden="true"/> Excluir notificações emitidas
+    </button>
+    <dialog className="dialog" ref={dialog} aria-labelledby="delete-issued-title" aria-describedby="delete-issued-description"
+      onCancel={event=>{if (pending) event.preventDefault();}}
+      onClick={event=>{if (!pending && event.target===event.currentTarget) event.currentTarget.close();}}>
+      <form className="dialog-content" onSubmit={submit} onChange={event=>{clearFormFieldErrors(event.currentTarget);setError('');}}>
+        <div className="dialog-head">
+          <h2 id="delete-issued-title">Excluir notificações emitidas</h2>
+          <button className="icon-button" type="button" aria-label="Fechar" disabled={pending} onClick={()=>dialog.current?.close()}><X size={18} aria-hidden="true"/></button>
+        </div>
+        <div className="form-content">
+          <p id="delete-issued-description">As notificações emitidas no período serão excluídas permanentemente de todas as caixas de entrada. O intervalo inclui os minutos inicial e final no horário de Brasília.</p>
+          <label>Data e hora iniciais<input type="datetime-local" name="start" required disabled={pending}/></label>
+          <label>Data e hora finais<input type="datetime-local" name="end" required disabled={pending}/></label>
+          {error && <p className="notification-feedback" role="alert">{error}</p>}
+        </div>
+        <div className="dialog-footer">
+          <button className="button" type="button" disabled={pending} onClick={()=>dialog.current?.close()}>Cancelar</button>
+          <button className="button notification-delete" type="submit" disabled={pending}>{pending?'Excluindo…':'Excluir notificações'}</button>
+        </div>
+      </form>
+    </dialog>
+  </>;
+}
 
 export function NotificationComposer({onSent,onError}:{onSent:(recipientCount:number)=>void;onError:(message:string)=>void}) {
   const [mode,setMode] = useState<NotificationAudience['type']>('all');
@@ -300,28 +361,30 @@ export function NotificationComposer({onSent,onError}:{onSent:(recipientCount:nu
           <div className="notification-audience">{Object.entries(audienceOptions).map(([value,label])=>
             <label key={value}><input type="radio" name="audience" value={value} checked={mode===value}
               onChange={()=>setMode(value as NotificationAudience['type'])}/>{label}</label>)}</div>
-          {mode==='roles' && <div className="notification-options" role="group" aria-label="Selecionar níveis de acesso">
-            {PROFILE_ROLES.map(role=><label key={role}><input name="roles" type="checkbox" value={role}/>{ACCESS_LEVELS[role].label}</label>)}
-          </div>}
-          {mode==='profiles' && <>
-            {profilesError ? <div className="notification-feedback" role="alert">
-              <p>{profilesError}</p><button className="button" type="button" onClick={()=>setProfilesAttempt(attempt=>attempt+1)}>Tentar novamente</button>
-            </div> : !profiles ? <p className="info" role="status">Carregando perfis…</p> : null}
-            {profiles?.length===0 && <p className="info">Nenhum perfil ativo disponível</p>}
-            {profiles && profiles.length>0 && <div className="notification-options notification-profiles" role="group" aria-label="Selecionar perfis">
-              {profiles.map(({id,name,role})=><label key={id}><input name="profiles" type="checkbox" value={id}
-                checked={selectedProfiles.includes(id)} onChange={event=>{
-                  const checked = event.currentTarget.checked;
-                  setSelectedProfiles(ids=>checked ? [...ids,id] : ids.filter(selected=>selected!==id));
-                }}/>
-                <span>{name}<small>{ACCESS_LEVELS[role].label}</small></span>
-              </label>)}
+          <div className="notification-recipient-selection">
+            {mode==='roles' && <div className="notification-options" role="group" aria-label="Selecionar níveis de acesso">
+              {PROFILE_ROLES.map(role=><label key={role}><input name="roles" type="checkbox" value={role}/>{ACCESS_LEVELS[role].label}</label>)}
             </div>}
-          </>}
+            {mode==='profiles' && <>
+              {profilesError ? <div className="notification-feedback" role="alert">
+                <p>{profilesError}</p><button className="button" type="button" onClick={()=>setProfilesAttempt(attempt=>attempt+1)}>Tentar novamente</button>
+              </div> : !profiles ? <p className="info" role="status">Carregando perfis…</p> : null}
+              {profiles?.length===0 && <p className="info">Nenhum perfil cadastrado ativo disponível</p>}
+              {profiles && profiles.length>0 && <div className="notification-options notification-profiles" role="group" aria-label="Selecionar perfis">
+                {profiles.map(({id,name,role})=><label key={id}><input name="profiles" type="checkbox" value={id}
+                  checked={selectedProfiles.includes(id)} onChange={event=>{
+                    const checked = event.currentTarget.checked;
+                    setSelectedProfiles(ids=>checked ? [...ids,id] : ids.filter(selected=>selected!==id));
+                  }}/>
+                  <span>{name}<small>{ACCESS_LEVELS[role].label}</small></span>
+                </label>)}
+              </div>}
+            </>}
+            <button className="button primary notification-submit" type="submit" disabled={needsProfiles || mode==='profiles' && !profiles?.length}>
+              <Send size={16} aria-hidden="true"/> {pending ? 'Enviando…' : 'Enviar notificação'}
+            </button>
+          </div>
         </fieldset>
-        <button className="button primary notification-submit" type="submit" disabled={needsProfiles || mode==='profiles' && !profiles?.length}>
-          <Send size={16} aria-hidden="true"/> {pending ? 'Enviando…' : 'Enviar notificação'}
-        </button>
       </fieldset>
     </form>
   </section>;

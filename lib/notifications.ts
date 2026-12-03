@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { allowed, canManageOperation, dateLabel, fmt, formatCode, hasAdministrationAccess, monthLabel, type Data, type InboxNotification, type NotificationAudience, type NotificationProfile, type Profile, type Scope, type StoredNotification } from './model';
-import { notificationCutoff, notificationIsExpired } from './notification-retention';
 import { ForbiddenError, getBootstrapProfile, UserError } from './server';
 
 const pageSize = 20;
 
 function activeRecipients(data:Data) {
-  const recipients = data.profiles.filter(profile=>profile.active);
   const admin = getBootstrapProfile(data);
-  if (admin.email) recipients.push(admin);
+  const recipients = data.profiles.filter(profile=>profile.active && profile.role!=='developer' && profile.email!==admin.email);
+  if (admin.email && admin.role!=='developer') recipients.push(admin);
   return recipients;
 }
 
@@ -77,7 +76,7 @@ export function publishCustomNotification(data:Data,actor:Profile,title:string,m
   if (audience.type==='profiles') {
     ids = [...new Set(audience.ids)];
     const activeIds = new Set(recipients.map(profile=>profile.notificationId));
-    if (ids.some(id=>!activeIds.has(id))) throw new UserError('Um dos perfis selecionados está indisponível. Atualize a lista e tente novamente.');
+    if (ids.some(id=>!activeIds.has(id))) throw new UserError('Atualize a lista e tente novamente, pois um dos perfis selecionados está indisponível');
   } else {
     ids = recipients.filter(profile=>audience.type==='all' || audience.roles.includes(profile.role)).map(profile=>profile.notificationId);
   }
@@ -91,10 +90,34 @@ export function publishCustomNotification(data:Data,actor:Profile,title:string,m
   return {recipientCount:ids.length,created:true};
 }
 
+// Swedish formatting puts the calendar date and 24-hour time in sortable order.
+const notificationMinute = new Intl.DateTimeFormat('sv-SE',{
+  timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'
+});
+const notificationPeriodLabel = (value:string)=>`${dateLabel(value.slice(0,10))} ${value.slice(11)}`;
+
+export function deleteIssuedNotifications(data:Data,actor:Profile,start:string,end:string) {
+  if (!hasAdministrationAccess(actor)) throw new ForbiddenError('Seu perfil não pode excluir notificações emitidas');
+  const startMinute = start.replace('T',' ');
+  const endMinute = end.replace('T',' ');
+  const retained = data.notifications.filter(({createdAt})=>{
+    const timestamp = Date.parse(createdAt);
+    if (!Number.isFinite(timestamp)) return true;
+    const minute = notificationMinute.format(timestamp);
+    return minute<startMinute || minute>endMinute;
+  });
+  const deletedCount = data.notifications.length-retained.length;
+  if (deletedCount===0) return 0;
+  data.notifications = retained;
+  data.history.unshift({id:randomUUID(),category:'Notificações',date:new Date().toISOString(),
+    author:actor.name,email:actor.email,
+    detail:`Excluiu ${deletedCount} ${deletedCount===1?'notificação emitida':'notificações emitidas'} de ${notificationPeriodLabel(start)} a ${notificationPeriodLabel(end)}`});
+  return deletedCount;
+}
+
 function personalNotifications(data:Data,profile:Profile) {
-  const cutoff = notificationCutoff();
+  if (profile.role==='developer') return [];
   return data.notifications.filter(notification=>Object.hasOwn(notification.recipients,profile.notificationId) &&
-    !notificationIsExpired(notification,cutoff) &&
     (!notification.operation || allowed(profile,notification.operation.scope)));
 }
 

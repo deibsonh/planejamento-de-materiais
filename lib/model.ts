@@ -1,16 +1,17 @@
 export type Scope = { supplier: string; material: string };
 export const ACCESS_LEVELS = {
-  admin:{label:'Nível 5 - Acesso completo',description:'Acesso a todas as áreas e permissão exclusiva para excluir programações.'},
-  manager:{label:'Nível 4 - Administração',description:'Operações de planejamento, cadastros e envio de notificações manuais. Perfis, histórico e exclusão de programações são exclusivos do nível 5.'},
-  internal:{label:'Nível 3 - Planejamento',description:'Operações em todas as páginas de planejamento, incluindo relatórios. A exclusão de programações requer nível 5.'},
-  receiving:{label:'Nível 2 - Recebidos',description:'Operações em Recebidos e consulta às demais páginas de planejamento.'},
-  delivery:{label:'Nível 2 - Entregas',description:'Operações em Entregas e consulta às demais páginas de planejamento.'},
-  planning:{label:'Nível 2 - Programação',description:'Operações em Programação e consulta às demais páginas de planejamento. A exclusão requer nível 5.'},
-  partner:{label:'Nível 1 - Terceiros',description:'Operações em Entregas para os pares de fornecedor e material autorizados e consulta às demais páginas de planejamento.'}
+  developer:{label:'Nível 10 - Desenvolvedor',description:'Acesso a todas as áreas e visualização de todas as ações, reservado à conta configurada no servidor'},
+  admin:{label:'Nível 5 - Acesso completo',description:'Acesso a todas as áreas e permissão exclusiva para excluir programações'},
+  manager:{label:'Nível 4 - Administração',description:'Operações de planejamento, cadastros e envio de notificações manuais, com perfis, histórico e exclusão de programações reservados ao nível 5'},
+  internal:{label:'Nível 3 - Planejamento',description:'Operações em todas as páginas de planejamento, incluindo relatórios, com exclusão de programações reservada ao nível 5'},
+  receiving:{label:'Nível 2 - Recebidos',description:'Operações em Recebidos e consulta às demais páginas de planejamento'},
+  delivery:{label:'Nível 2 - Entregas',description:'Operações em Entregas e consulta às demais páginas de planejamento'},
+  planning:{label:'Nível 2 - Programação',description:'Operações em Programação e consulta às demais páginas de planejamento, com exclusão reservada ao nível 5'},
+  partner:{label:'Nível 1 - Terceiros',description:'Operações em Entregas para os pares de fornecedor e material autorizados e consulta às demais páginas de planejamento'}
 } as const;
 const specialistSections = {receiving:'Recebidos',delivery:'Entregas',planning:'Programação'} as const;
 export type ProfileRole = keyof typeof ACCESS_LEVELS;
-export const PROFILE_ROLES = Object.keys(ACCESS_LEVELS) as ProfileRole[];
+export const PROFILE_ROLES = (Object.keys(ACCESS_LEVELS) as ProfileRole[]).filter(role=>role!=='developer');
 export type Profile = { email: string; name: string; role: ProfileRole; scopes: Scope[]; active: boolean; notificationId:string };
 export const MATERIAL_TYPES = [
   'Cimento','Pedra','Areia','Aditivo','Sílica','Coque','CA-50','CA-60',
@@ -143,7 +144,7 @@ export function planningStatus(entry: Entry, actual: number, today: string): 'Ca
 
 type ProfileIdentity = Pick<Profile,'role'> | null | undefined;
 export function canManageProfiles(profile: ProfileIdentity) {
-  return profile?.role === 'admin';
+  return profile?.role === 'admin' || profile?.role === 'developer';
 }
 export function hasAdministrationAccess(profile: ProfileIdentity) {
   return canManageProfiles(profile) || profile?.role === 'manager';

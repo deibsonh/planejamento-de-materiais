@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { hasAdministrationAccess, PROFILE_ROLES } from '@/lib/model';
-import { notificationContentInput } from '@/lib/notification-input';
-import { notificationInbox, notificationProfiles, publishCustomNotification, updateNotificationInbox } from '@/lib/notifications';
+import { deleteIssuedNotificationsInput, notificationContentInput } from '@/lib/notification-input';
+import { deleteIssuedNotifications, notificationInbox, notificationProfiles, publishCustomNotification, updateNotificationInbox } from '@/lib/notifications';
 import { ForbiddenError, identify, load, mutate, sameOrigin, UserError } from '@/lib/server';
 
 const audienceInput = z.discriminatedUnion('type',[
@@ -16,6 +16,7 @@ const notificationInput = z.discriminatedUnion('action',[
   z.object({action:z.literal('unreadNotification'),id:z.uuid()}),
   z.object({action:z.literal('deleteNotification'),id:z.uuid()}),
   z.object({action:z.literal('deleteNotifications')}),
+  deleteIssuedNotificationsInput,
   notificationContentInput.extend({action:z.literal('sendNotification'),audience:audienceInput,
     requestId:z.string().trim().min(1).max(100).optional()})
 ]);
@@ -46,8 +47,9 @@ export async function POST(request:Request) {
   const body = await request.json().catch(()=>null);
   const parsed = notificationInput.safeParse(body);
   if (!parsed.success) {
-    const error = body?.action==='sendNotification'
-      ? 'Confira o título, a mensagem e os destinatários da notificação' : 'Operação de notificação inválida';
+    let error = 'Operação de notificação inválida';
+    if (body?.action==='sendNotification') error = 'Confira o título, a mensagem e os destinatários da notificação';
+    if (body?.action==='deleteIssuedNotifications') error = parsed.error.issues[0].message;
     return NextResponse.json({error},{status:400,headers});
   }
   const input = parsed.data;
@@ -60,6 +62,14 @@ export async function POST(request:Request) {
         if (!result.created) return false;
       });
       return NextResponse.json({ok:true,recipientCount},{headers});
+    }
+    if (input.action==='deleteIssuedNotifications') {
+      let deletedCount = 0;
+      await mutate((data,profile)=>{
+        deletedCount = deleteIssuedNotifications(data,profile,input.start,input.end);
+        if (deletedCount===0) return false;
+      });
+      return NextResponse.json({ok:true,deletedCount},{headers});
     }
     await mutate((data,profile)=>{
       if (!updateNotificationInbox(data,profile,input)) return false;

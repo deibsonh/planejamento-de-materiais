@@ -2,7 +2,6 @@ import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { bootstrapNotificationId, demoProfile, type Data, type Profile } from './model';
-import { removeExpiredNotifications } from './notification-retention';
 import { demoData } from './seed';
 import { adminEmail, readSession, type Credentials } from './passwords';
 
@@ -30,7 +29,7 @@ export function isBootstrapAdmin(email:string) {
 }
 export function getBootstrapProfile(data:Data):Profile {
   if (demo) return {...demoProfile,...data.bootstrapAccount};
-  return {email:adminEmail(),name:'Administrador',...data.bootstrapAccount,role:'admin',scopes:[],active:true,notificationId:bootstrapNotificationId};
+  return {email:adminEmail(),name:'Desenvolvedor',role:'developer',scopes:[],active:true,notificationId:bootstrapNotificationId};
 }
 export class UserError extends Error {}
 export class ForbiddenError extends UserError {}
@@ -39,7 +38,7 @@ export async function identify(data:Data,credentials:Credentials,allowTemporary=
   if (demo) {
     const selected = (await cookies()).get('planning-demo-profile')?.value;
     if (!selected || isBootstrapAdmin(selected)) return getBootstrapProfile(data);
-    const profile = data.profiles.find(p=>p.email===selected);
+    const profile = data.profiles.find(p=>p.email===selected && p.role!=='developer');
     if (!profile) return getBootstrapProfile(data);
     return profile.active ? profile : null;
   }
@@ -47,18 +46,16 @@ export async function identify(data:Data,credentials:Credentials,allowTemporary=
   if (!email) return null;
   if (isConfiguredAdmin(email)) return getBootstrapProfile(data);
   if (credentials[email]?.temporary && !allowTemporary) return null;
-  return data.profiles.find(p=>p.email===email && p.active) ?? null;
+  return data.profiles.find(p=>p.email===email && p.active && p.role!=='developer') ?? null;
 }
 function db() {
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEYS) throw new Error('Configure o Supabase para executar o site');
   return createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEYS,{auth:{persistSession:false,autoRefreshToken:false}});
 }
 const demoFile = '.data/planejamento-v2.json';
-type WorkspacePayload = Data & {notificationRules?:unknown};
 async function loadDemo():Promise<Data> {
   try {
-    const {notificationRules: _legacyRules,...workspace} = JSON.parse(await readFile(demoFile,'utf8')) as WorkspacePayload;
-    return workspace;
+    return JSON.parse(await readFile(demoFile,'utf8')) as Data;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return demoData();
@@ -68,7 +65,7 @@ export async function load():Promise<{data:Data; credentials:Credentials; versio
   if (demo) return {data:await loadDemo(),credentials:{},version:0};
   const {data,error} = await db().from('planning_workspace').select('payload,version').eq('id',1).single();
   if (error) throw error;
-  const {credentials,notificationRules: _legacyRules,...workspace} = data.payload as WorkspacePayload & {credentials:Credentials};
+  const {credentials,...workspace} = data.payload as Data & {credentials:Credentials};
   return {data:workspace,credentials,version:data.version};
 }
 export async function countLoginAttempt(email:string) {
@@ -85,8 +82,7 @@ export async function mutate(fn:Mutation,allowTemporary=false) {
       const {data,version,credentials} = await load();
       const profile = await identify(data,credentials,allowTemporary);
       if (!profile) throw new UserError('Acesse sua conta para continuar');
-      const expiredNotificationsRemoved = removeExpiredNotifications(data);
-      if (fn(data,profile,credentials)===false && !expiredNotificationsRemoved) return;
+      if (fn(data,profile,credentials)===false) return;
       if (demo) {
         await mkdir('.data',{recursive:true});
         await writeFile(demoFile+'.tmp',JSON.stringify(data),{mode:0o600});

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { newPasswordInput } from './password-input';
 
 export const accountInput = z.object({
   name:z.string().trim().min(1,'Informe seu nome').max(180,'O nome deve ter até 180 caracteres'),
@@ -10,7 +11,8 @@ export const accountInput = z.object({
 });
 
 export const accountWithPasswordInput = accountInput.extend({
-  currentPassword:z.string({error:'Informe a senha atual'}).min(1,'Informe a senha atual')
+  currentPassword:z.string({error:'Informe a senha atual'}).min(1,'Informe a senha atual'),
+  password:z.union([z.literal(''),newPasswordInput]).optional()
 }).refine(input=>!input.password || input.password===input.confirmation,{
   path:['confirmation'],message:'As senhas não coincidem'
 });

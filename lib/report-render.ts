@@ -192,7 +192,7 @@ function drawTable(painter: Painter, table: TableLayout, rows: TableRow[], heade
   }
   if (!rows.length) {
     painter.rect(margin, y, tableWidth, 2 * lineHeight, colors.stripe);
-    painter.text('Nenhum registro no período selecionado.', margin + cellPadding, y + 18, subtitleStyle);
+    painter.text('Nenhum registro no período selecionado', margin + cellPadding, y + 18, subtitleStyle);
     y += 2 * lineHeight;
   }
   for (const row of rows) {

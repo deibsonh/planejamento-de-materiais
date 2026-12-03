@@ -4,8 +4,8 @@ import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from
 import { Fragment, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { accountInput, accountWithPasswordInput } from '@/lib/account-input';
-import { materialFormInput, operationFormInputs, profileFormInput, validPlannedQuantity } from '@/lib/form-input';
-import { ACCESS_LEVELS, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, holidaysForMonth, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, received, REGISTERED_UNITS, round, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
+import { CATALOG_NAME_LIMIT, materialFormInput, operationFormInputs, profileFormInput, supplierFormInput, validPlannedQuantity } from '@/lib/form-input';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, holidaysForMonth, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, received, REGISTERED_UNITS, round, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
 
 const deletionTitles = {
   deleteEntry:'Excluir programação',
@@ -16,7 +16,7 @@ const deletionTitles = {
 const titles = {
   ...deletionTitles,
   accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação', undoCancel:'Anular cancelamento',
-  material:'Novo material', supplier:'Novo fornecedor', conversion:'Cadastrar conversão', profile:'Configurar perfil',
+  material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
   holiday:'Novo feriado', pdfMaterialGroup:'Novo grupo de materiais',
   receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Revogar acesso', resetPassword:'Redefinir senha', setProfileActive:'Desativar acesso', setHolidayActive:'Desativar feriado'
 };
@@ -40,8 +40,8 @@ function parseQuantity(value:string) {
 function Field({label,children,wide=false}:{label:string;children:ReactNode;wide?:boolean}) {
   return <label className={wide?'wide':''}>{label}{children}</label>;
 }
-function Input({name,type='text',placeholder,initial}:{name:string;type?:string;placeholder?:string;initial?:string|number}) {
-  return <input name={name} type={type} placeholder={placeholder} defaultValue={initial} autoComplete="off"/>;
+function Input({name,type='text',placeholder,initial,maxLength}:{name:string;type?:string;placeholder?:string;initial?:string|number;maxLength?:number}) {
+  return <input name={name} type={type} placeholder={placeholder} defaultValue={initial} maxLength={maxLength} autoComplete="off"/>;
 }
 function quantityInputValue(value:number) {
   return value.toLocaleString('pt-BR',{maximumSignificantDigits:21});
@@ -253,7 +253,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const planningReceiptDetails = kind==='planningReceiptDetails';
   const planningInvoiceDetails = kind==='planningInvoiceDetails';
   const planningDetailsMaterial = planningReceiptDetails || planningInvoiceDetails ? data.materials.find(record=>record.id===initial?.material) : undefined;
-  const readonly = kind==='receiptDetails' || planningReceiptDetails || planningInvoiceDetails;
+  const accountLocked = kind==='accountSettings' && profile.role==='developer';
+  const readonly = accountLocked || kind==='receiptDetails' || planningReceiptDetails || planningInvoiceDetails;
   const invoicesToDisplay = planningInvoiceDetails
     ? planningInvoices(data.shipments,data.receipts).filter(invoice=>invoice.entry===operation.entryId)
       .sort((a,b)=>b.date.localeCompare(a.date))
@@ -332,7 +333,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     if (kind==='setProfileActive'||kind==='setHolidayActive') input.active = operation.active;
     if (kind==='profile') Object.assign(input,{role,scopes:needsScopes?scopes:[]});
     const schema = deleting ? undefined : kind==='accountSettings' ? (demo ? accountInput : accountWithPasswordInput)
-      : kind==='material' ? materialFormInput
+      : kind==='material' ? materialFormInput(existingMaterial?.name)
+      : kind==='supplier' ? supplierFormInput(id)
       : kind==='profile' ? profileFormInput(showTemporaryPassword)
       : operationFormInputs[kind];
     const validation = schema?.safeParse(input);
@@ -364,13 +366,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         <button type="button" className="icon-button" aria-label="Fechar" disabled={saving} onClick={onClose}><X size={20}/></button>
       </div>
       <div className="form-content">
-        {kind==='accountSettings'&&<div className="form-grid">
-          <Field label="Nome"><input name="name" defaultValue={profile.name} placeholder="Informe seu nome" autoComplete="name"/></Field>
-          <Field label="E-mail"><input name="email" type="email" defaultValue={profile.email} placeholder="Informe seu e-mail" autoComplete="email"/></Field>
+        {kind==='accountSettings' && <div className="form-grid">
+          <Field label="Nome"><input name="name" defaultValue={profile.name} disabled={accountLocked} placeholder="Informe seu nome" autoComplete="name"/></Field>
+          <Field label="E-mail"><input name="email" type="email" defaultValue={profile.email} disabled={accountLocked} placeholder="Informe seu e-mail" autoComplete="email"/></Field>
           {!demo && <>
-            <PasswordField label="Senha atual" wide name="currentPassword" autoComplete="current-password" placeholder="Informe sua senha atual"/>
-            <PasswordField label="Nova senha" name="password" autoComplete="new-password" placeholder="Informe a nova senha"/>
-            <PasswordField label="Confirme a nova senha" name="confirmation" autoComplete="new-password" placeholder="Repita a nova senha"/>
+            <PasswordField label="Senha atual" wide name="currentPassword" disabled={accountLocked} autoComplete="current-password" placeholder="Informe sua senha atual"/>
+            <PasswordField label="Nova senha" name="password" disabled={accountLocked} showRules={!accountLocked} autoComplete="new-password" placeholder="Informe a nova senha"/>
+            <PasswordField label="Confirme a nova senha" name="confirmation" disabled={accountLocked} autoComplete="new-password" placeholder="Repita a nova senha"/>
           </>}
         </div>}
         {scoped && <div className="form-grid">
@@ -385,7 +387,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {kind==='entryMonth'&&<fieldset className="planning-calendar" disabled={!canSchedule || saving}>
           <legend>{monthLabel(month)}</legend>
           <div className="planning-scroll">
-            <div className="planning-grid" inert={!canSchedule}>
+            <div className="planning-grid">
               {['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'].map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
               {planningDays.map(({iso,day,weekday})=>{
                 const holiday = holidays.includes(iso);
@@ -433,11 +435,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           {kind==='receipt'&& <div className="allocation">
             <div className="allocation-title">
               <h3>Relacione a um pedido</h3>
-              <button type="button" className="text-button" onClick={()=>setAllocations(rows=>[...rows,{entry:'',amount:'',close:false}])}><Plus size={15}/> Adicionar outro pedido</button>
+              <button type="button" className="text-button" onClick={()=>setAllocations(rows=>[...rows,{entry:'',amount:'',close:false}])}><Plus size={15}/> Adicionar</button>
             </div>
             {pendingShipment && !available.length && <p className="info">Não existe mais nenhum pedido programado pendente para este fornecedor e material, cadastre uma programação para aprovar o recebimento</p>}
             {missingReceiptConversion && <p className="info">Não existe uma conversão cadastrada para este material com essa unidade deste fornecedor, cadastre uma em cadastros ou converta de forma manual</p>}
-            {allocationBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente.</p>}
+            {allocationBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente</p>}
             {allocations.map((a,i)=>{
               const entry=available.find(e=>e.id===a.entry);
               const balance=entry?balanceFor(entry):0;
@@ -514,7 +516,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         </>}
         {kind==='material'&&!deleting&&<div className="form-grid">
           <Field label="Código"><CodeInput initial={existingMaterial?.id}/></Field>
-          <Field label="Material"><Input name="name" placeholder="Informe o material" initial={existingMaterial?.name}/></Field>
+          <Field label="Nome do material"><Input name="name" placeholder="Informe o material" initial={existingMaterial?.name} maxLength={CATALOG_NAME_LIMIT}/></Field>
           <Field label="Unidade"><CatalogUnitSelect initial={existingMaterial?.unit}/></Field>
           <Field label="Tipo"><select name="type" defaultValue={existingMaterial?.type ?? ''}>
             <option value="" disabled>Selecione um tipo</option>
@@ -523,7 +525,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         </div>}
         {kind==='supplier'&&!deleting&&<div className="form-grid">
           <Field label="Código"><CodeInput initial={existingSupplier?.code}/></Field>
-          <Field label="Nome do fornecedor"><Input name="name" placeholder="Informe o fornecedor" initial={id}/></Field>
+          <Field label="Nome do fornecedor"><Input name="name" placeholder="Informe o fornecedor" initial={id} maxLength={CATALOG_NAME_LIMIT}/></Field>
           <Field label="Nome do responsável" wide><Input name="responsible" placeholder="Informe o responsável" initial={existingSupplier?.responsible}/></Field>
           <Field label="E-mail"><Input name="email" type="email" placeholder="ana@email.com.br" initial={existingSupplier?.email}/></Field>
           <Field label="Contato"><Input name="contact" type="tel" placeholder="11 98765-4321" initial={existingSupplier?.contact}/></Field>
@@ -536,17 +538,17 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {deleting&&catalog&&<p>Excluir {catalog.subject} <strong>{catalogName}</strong>?</p>}
         {kind==='profile'&&<>
           <div className="form-grid">
-            <Field label="Tipo de acesso"><select data-validation-field="role" value={role} onChange={e=>setRole(e.target.value as Profile['role'])}>
-              {Object.entries(ACCESS_LEVELS).map(([value,{label}])=><option key={value} value={value}>{label}</option>)}
-            </select></Field>
             <Field label="Nome do perfil"><Input name="name" initial={existingProfile?.name} placeholder="Informe o nome do perfil"/></Field>
-            <Field label="E-mail autorizado" wide={!showTemporaryPassword}><Input name="email" type="email" initial={existingProfile?.email} placeholder="contato@empresa.com.br"/></Field>
+            <Field label="E-mail"><Input name="email" type="email" initial={existingProfile?.email} placeholder="contato@empresa.com.br"/></Field>
             {showTemporaryPassword&&<PasswordField label="Senha temporária" name="password" autoComplete="new-password" placeholder="Informe a senha temporária"/>}
+            <Field label="Nível de acesso" wide={!showTemporaryPassword}><select data-validation-field="role" value={role} onChange={e=>setRole(e.target.value as Profile['role'])}>
+              {PROFILE_ROLES.map(role=><option key={role} value={role}>{ACCESS_LEVELS[role].label}</option>)}
+            </select></Field>
           </div>
           {needsScopes&&<div className="allocation permissions">
             <div className="allocation-title permission-heading">
               <h3>Permissões de acesso</h3>
-              <button type="button" className="text-button" onClick={()=>setScopes([...scopes,{supplier:'',material:''}])}><Plus size={15}/> Adicionar permissão</button>
+              <button type="button" className="text-button" onClick={()=>setScopes([...scopes,{supplier:'',material:''}])}><Plus size={15} aria-hidden="true"/> Adicionar</button>
             </div>
             {scopes.map((s,i)=><div key={i} className="form-grid allocation-grid">
               <Field label="Fornecedor"><select data-validation-field={`scopes.${i}.supplier`} value={s.supplier} onChange={e=>setScopes(scopes.map((other,j)=>j===i?{...other,supplier:e.target.value}:other))}><option value="" disabled>Selecione o fornecedor</option>{data.suppliers.map(s=><option key={s}>{s}</option>)}</select></Field>
@@ -556,13 +558,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           </div>}
         </>}
         {kind==='holiday'&&!deleting&&<div className="form-grid">
+          <Field label="Nome do feriado" wide><Input name="description" placeholder="Descreva o feriado" initial={existingHoliday?.description}/></Field>
+          <Field label="Data"><Input name="date" type="date" initial={existingHoliday?.annual
+            ? `${existingHoliday.date==='02-29' ? '2000' : month.slice(0,4)}-${existingHoliday.date}` : existingHoliday?.date}/></Field>
           <Field label="Recorrência"><select name="annual" value={String(annualHoliday)} onChange={e=>setAnnualHoliday(e.target.value==='true')}>
             <option value="false">Data única</option>
             <option value="true">Todos os anos</option>
           </select></Field>
-          <Field label="Data"><Input name="date" type="date" initial={existingHoliday?.annual
-            ? `${existingHoliday.date==='02-29' ? '2000' : month.slice(0,4)}-${existingHoliday.date}` : existingHoliday?.date}/></Field>
-          <Field label="Nome do feriado" wide><Input name="description" placeholder="Descreva o feriado" initial={existingHoliday?.description}/></Field>
         </div>}
         {confirmingDeletion&&<>
           {kind==='deleteEntry'&&<p>Excluir definitivamente a programação de <strong>{initial && formatCode(initial.material)}</strong> para <strong>{initial?.supplier}</strong> em <strong>{initial && dateLabel(initial.date)}</strong>?</p>}
@@ -580,7 +582,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {kind==='undoShipmentRejection'&&shipment&&<p>A entrega de <strong>{shipment.supplier}</strong> de <strong>{dateLabel(shipment.date)}</strong> voltará a aguardar aprovação</p>}
         {kind==='resetPassword'&&<>
           <p>Defina uma senha temporária para <b>{existingProfile?.email}</b></p>
-          <PasswordField label="Nova senha temporária" name="password" autoComplete="new-password" placeholder="Informe a nova senha temporária"/>
+          <PasswordField label="Nova senha temporária" name="password" showRules autoComplete="new-password" placeholder="Informe a nova senha temporária"/>
         </>}
         {kind==='revoke'&&<p>Revogar o acesso de <b>{existingProfile?.name}</b>? O histórico dos lançamentos continuará disponível</p>}
         {kind==='setProfileActive'&&<p>{title} de <strong>{existingProfile?.name}</strong>? {!operation.active&&'As sessões desse perfil serão encerradas'}</p>}

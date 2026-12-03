@@ -1,9 +1,19 @@
 import { z } from 'zod';
+import { newPasswordInput, temporaryPasswordInput } from './password-input';
 import { accountInput } from './account-input';
 import { dateLabel, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, round, type OrderType } from './model';
 
 const required = (message:string) => z.string({error:message}).trim().min(1,message);
 const requiredText = (message:string,lengthMessage:string) => required(message).max(180,lengthMessage);
+export const CATALOG_NAME_LIMIT = 12;
+
+function catalogNameInput(label:string,previousName?:string) {
+  return required('Informe o nome '+label).refine(
+    name=>name===previousName || name.length<=CATALOG_NAME_LIMIT,
+    'Informe o nome '+label+' com até '+CATALOG_NAME_LIMIT+' caracteres'
+  );
+}
+
 const password = (message:string) => z.string({error:message}).min(1,message);
 const date = (message:string) => z.iso.date({error:message});
 const quantity = (message:string) => z.number({error:message}).positive(message).max(1e10,message);
@@ -23,7 +33,6 @@ const movement = scope.extend({
   nf:optionalText(180,'Informe uma nota fiscal com até 180 caracteres'),
   freight:optionalText(180,'Informe um número de frete com até 180 caracteres')
 });
-const temporaryPassword = password('Informe a senha temporária');
 const materialType = z.enum(MATERIAL_TYPES,{error:'Selecione o tipo de material'});
 const materialsPerPageMessage = `Informe de 1 a ${MAX_MATERIALS_PER_PAGE} materiais por página`;
 
@@ -36,7 +45,7 @@ export const loginFormInput = z.object({
   password:password('Informe sua senha')
 });
 export const changePasswordFormInput = z.object({
-  password:password('Informe a nova senha'),
+  password:newPasswordInput,
   confirmation:password('Repita a nova senha')
 }).refine(input=>input.password===input.confirmation,{path:['confirmation'],message:'As senhas não coincidem'});
 
@@ -73,13 +82,6 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
     operation:z.enum(['divide','multiply'],{error:'Selecione a operação'}),
     factor:quantity('Informe um fator de conversão válido')
   }),
-  supplier:z.object({
-    name:requiredText('Informe o nome do fornecedor','Informe um nome de fornecedor com até 180 caracteres'),
-    code:optionalText(180,'Informe um código com até 180 caracteres'),
-    responsible:optionalText(180,'Informe um nome de responsável com até 180 caracteres'),
-    email:z.union([z.literal(''),accountInput.shape.email],{error:'Informe um e-mail válido'}).optional(),
-    contact:optionalText(180,'Informe um contato com até 180 caracteres')
-  }),
   holiday:z.object({
     annual:z.enum(['true','false'],{error:'Selecione a recorrência'}),
     date:date('Informe uma data válida para o feriado'),
@@ -91,13 +93,21 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
       .min(1,materialsPerPageMessage).max(MAX_MATERIALS_PER_PAGE,materialsPerPageMessage),
     materialIds:z.array(z.string()).nonempty('Selecione pelo menos um material cadastrado')
   }),
-  resetPassword:z.object({password:temporaryPassword})
+  resetPassword:z.object({password:temporaryPasswordInput})
 };
 
-export const materialFormInput = z.object({
+export const supplierFormInput = (previousName?:string) => z.object({
+  name:catalogNameInput('do fornecedor',previousName),
+  code:optionalText(180,'Informe um código com até 180 caracteres'),
+  responsible:optionalText(180,'Informe um nome de responsável com até 180 caracteres'),
+  email:z.union([z.literal(''),accountInput.shape.email],{error:'Informe um e-mail válido'}).optional(),
+  contact:optionalText(180,'Informe um contato com até 180 caracteres')
+});
+
+export const materialFormInput = (previousName?:string) => z.object({
   code:requiredText('Informe o código do material','Informe um código de material com até 180 caracteres'),
   unit,
-  name:requiredText('Informe o nome do material','Informe um nome de material com até 180 caracteres'),
+  name:catalogNameInput('do material',previousName),
   type:materialType
 });
 
@@ -105,7 +115,7 @@ export function profileFormInput(requirePassword:boolean) {
   return accountInput.pick({name:true,email:true}).extend({
     name:requiredText('Informe o nome do perfil','Informe um nome de perfil com até 180 caracteres'),
     role:required('Selecione o tipo de acesso'),
-    password:requirePassword ? temporaryPassword : temporaryPassword.optional(),
+    password:requirePassword ? temporaryPasswordInput : temporaryPasswordInput.optional(),
     scopes:z.array(scope)
   });
 }

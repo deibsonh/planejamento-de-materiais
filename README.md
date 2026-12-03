@@ -17,22 +17,20 @@ Sem Supabase configurado, o servidor de desenvolvimento apresenta dados ilustrat
 
 ## Configuração para hospedagem
 
-1. Execute [supabase/setup.sql](supabase/setup.sql) no SQL Editor do Supabase. Em uma base nova, o script inicializa o espaço de trabalho e configura o controle de tentativas de login.
-2. Configure as variáveis de [.env.example](.env.example) na hospedagem. Use `ADMIN_EMAIL` e `ADMIN_PASSWORD` para definir a conta administradora. Gere `AUTH_SESSION_SECRET` com `openssl rand -hex 32` e mantenha o segredo e a chave de serviço exclusivamente no servidor. Defina `SITE_URL` com a origem HTTPS e `DEMO_MODE=false`.
+1. Em um projeto Supabase novo, execute [supabase/setup.sql](supabase/setup.sql) uma vez no SQL Editor com o papel `postgres`. O script inicializa o espaço de trabalho vazio, configura o controle de tentativas de login e agenda a limpeza mensal de notificações.
+2. Configure as variáveis de [.env.example](.env.example) na hospedagem, usando a URL e a chave de serviço do novo projeto Supabase. Use `ADMIN_EMAIL` e `ADMIN_PASSWORD` para definir a única conta com Nível 10 - Desenvolvedor. Gere `AUTH_SESSION_SECRET` com `openssl rand -hex 32` e mantenha o segredo e a chave de serviço exclusivamente no servidor. Defina `SITE_URL` com a origem HTTPS e `DEMO_MODE=false`.
 3. Na Vercel, importe o projeto como Next.js e publique. Para reproduzir o build localmente, use `npm run build` e `npm start`.
-4. Entre com a conta administradora e abra **Perfis** para cadastrar e-mails e senhas temporárias. Entregue as senhas diretamente aos titulares. Cada pessoa define a senha definitiva no primeiro acesso. Quando alguém perder a senha, use **Redefinir senha** no perfil para emitir outra temporária e invalidar as sessões anteriores. O nome, o e-mail e a senha da conta administradora podem ser alterados em **Configurações**.
+4. Entre com a conta Desenvolvedor e abra **Perfis** para cadastrar e-mails e senhas temporárias. Entregue as senhas diretamente aos titulares. Cada pessoa define a senha definitiva no primeiro acesso. Quando alguém perder a senha, use **Redefinir senha** no perfil para emitir outra temporária e invalidar as sessões anteriores.
+
+As senhas dos perfis cadastrados são armazenadas como hashes scrypt com salt aleatório. Novas sessões duram 15 horas.
 
 A base de produção começa vazia. Em **Relatórios**, selecione o mês e exporte a programação mensal, o resumo por material ou o acompanhamento da programação em PDF, imagem PNG ou CSV. Consulte o histórico para identificar inclusões, alterações, cancelamentos e lançamentos.
 
-Reexecutar o script preserva o conteúdo do espaço de trabalho existente.
+### Exclusão de notificações
 
-### Limpeza automática de notificações
+Em **Notificações → Excluir notificações emitidas**, informe a data e a hora de início e de fim no horário de Brasília. A exclusão inclui os dois minutos selecionados, retira as mensagens de todas as caixas de entrada e é registrada no Histórico.
 
-1. No Supabase, abra **Integrations → Cron** e ative a integração se estiver desativada.
-2. No SQL Editor, como `postgres`, execute [supabase/notification-cron.sql](supabase/notification-cron.sql). A tarefa `planning-expire-notifications` exclui notificações com mais de 40 dias no início de cada hora. Reexecutar o script com o mesmo papel atualiza a tarefa existente.
-3. Confira se a tarefa aparece ativa em **Integrations → Cron → Jobs** com a expressão `0 * * * *`.
-
-Se a ativação do Cron retornar `2BP01: dependent privileges exist`, encaminhe a mensagem completa ao suporte do Supabase. A configuração do espaço de trabalho e do controle de login pode ser concluída com `setup.sql` enquanto a ativação estiver pendente.
+O Supabase executa a tarefa `planning-expire-notifications` às 03h no horário de Brasília (06h UTC) no dia 15 de cada mês. A tarefa exclui notificações emitidas há mais de 60 dias no momento da execução.
 
 ## Níveis de acesso
 

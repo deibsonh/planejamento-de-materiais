@@ -4,11 +4,10 @@ import { cookies } from 'next/headers';
 
 const derive = promisify(scrypt);
 const cookieName = 'planning-session';
-const sessionSeconds = 8 * 60 * 60;
+const sessionSeconds = 15 * 60 * 60;
 
 export type Credential = {hash:string; version:string; temporary:boolean};
 export type Credentials = Record<string,Credential>;
-export const bootstrapCredentialKey = 'bootstrap';
 
 export function adminEmail() {
   return (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -31,6 +30,7 @@ function equal(a:string,b:string) {
 }
 
 export async function verifyPassword(password:string, hash:string) {
+  if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(hash)) return false;
   const [salt,digest] = hash.split(':');
   const candidate = await derive(password,salt,64) as Buffer;
   return equal(candidate.toString('hex'),digest);
@@ -43,7 +43,7 @@ export function verifyAdmin(password:string) {
 
 function sign(value:string) {
   const secret = process.env.AUTH_SESSION_SECRET;
-  if (!secret || secret.length < 32) throw new Error('Configure AUTH_SESSION_SECRET.');
+  if (!secret || secret.length < 32) throw new Error('Configure AUTH_SESSION_SECRET');
   return createHmac('sha256',secret).update(value).digest('base64url');
 }
 
@@ -52,14 +52,14 @@ function signature(payload:string,version:string) {
 }
 
 export function loginCredential(email:string, credentials:Credentials):Credential|undefined {
-  const key = email===adminEmail() ? bootstrapCredentialKey : email;
-  return Object.hasOwn(credentials,key) ? credentials[key] : undefined;
+  return email!==adminEmail() && Object.hasOwn(credentials,email) ? credentials[email] : undefined;
 }
 
 export function sessionVersion(email:string, credentials:Credentials) {
   const credential = loginCredential(email,credentials);
   if (credential) return credential.version;
-  if (email === adminEmail()) return hasPassword(process.env.ADMIN_PASSWORD) ? process.env.ADMIN_PASSWORD : undefined;
+  if (!email || email !== adminEmail()) return undefined;
+  if (hasPassword(process.env.ADMIN_PASSWORD)) return 'developer:'+process.env.ADMIN_PASSWORD;
   return undefined;
 }
 
