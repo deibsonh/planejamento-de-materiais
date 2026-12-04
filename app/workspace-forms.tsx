@@ -18,7 +18,7 @@ const titles = {
   accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação', undoCancel:'Anular cancelamento',
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
   holiday:'Novo feriado', pdfMaterialGroup:'Novo grupo de materiais',
-  receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Revogar acesso', resetPassword:'Redefinir senha', setProfileActive:'Desativar acesso', setHolidayActive:'Desativar feriado'
+  receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
 };
 const catalogOperations = {
   material:{editTitle:'Editar material',deleteTitle:'Excluir material',deleteAction:'deleteMaterial',subject:'o material'},
@@ -32,6 +32,7 @@ export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:str
 );
 type Props = {operation:Operation;profile:Profile;data:PlanningData;month:string;demo:boolean;onClose:()=>void;onSave:(input:Record<string,unknown>)=>Promise<void>;onError:(message:string)=>void;notification:ReactNode};
 type AllocationRow = {entry:string;amount:string;close:boolean};
+const planningWeekdays = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
 function parseQuantity(value:string) {
   const text = value.trim();
   if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$/.test(text)) return NaN;
@@ -134,6 +135,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const existingHoliday = kind==='holiday'||kind==='setHolidayActive' ? data.holidays.find(holiday=>holiday.date===id) : undefined;
   const [annualHoliday,setAnnualHoliday] = useState(existingHoliday?.annual ?? false);
   const planningDays = kind==='entryMonth' ? calendarDays(month) : [];
+  const firstWeekday = planningDays[0]?.weekday ?? 0;
+  const today = kind==='entryMonth' ? currentPlanningDay() : undefined;
   const [dailyQuantities,setDailyQuantities] = useState<Record<string,string>>({});
   const [supplier,setSupplier] = useState(initialScope?.supplier || '');
   const [material,setMaterial] = useState(initialScope?.material || '');
@@ -246,7 +249,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     movement ? kind==='shipment'?'Editar entrega':'Editar recebido' : kind==='setHolidayActive'&&operation.active ? 'Reativar feriado' : titles[kind];
   const confirmingDeletion = Object.hasOwn(deletionTitles,kind);
   const submitLabel = deleting || confirmingDeletion ? 'Confirmar exclusão' : kind==='rejectShipment'||kind==='undoShipmentRejection'||kind==='cancel'||kind==='undoCancel'||kind==='revoke'||kind==='setProfileActive'||kind==='setHolidayActive' ? title :
-    pendingShipment ? 'Aprovar entrega' : kind==='entryMonth' ? 'Salvar programação' : 'Salvar registro';
+    pendingShipment ? 'Aprovar entrega' : 'Salvar';
   const catalogName = kind==='material' && existingMaterial ? `${existingMaterial.name} (${formatCode(existingMaterial.id)})` :
     kind==='supplier' ? id : existingGroup ? existingGroup.name : existingHoliday ? `${existingHoliday.description} (${dateLabel(existingHoliday.date)})` :
     previousScope && `${previousScope.supplier} / ${data.materials.find(m=>m.id===previousScope.material)?.name ?? formatCode(previousScope.material)}`;
@@ -385,23 +388,27 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           </Field>}
         </div>}
         {kind==='entryMonth'&&<fieldset className="planning-calendar" disabled={!canSchedule || saving}>
-          <legend>{monthLabel(month)}</legend>
-          <div className="planning-scroll">
-            <div className="planning-grid">
-              {['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'].map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
-              {planningDays.map(({iso,day,weekday})=>{
-                const holiday = holidays.includes(iso);
-                const weekend = weekday===0 || weekday===6;
-                const dayClass = holiday ? 'planning-holiday' : weekend ? 'planning-weekend' : '';
-                return <label key={iso} className={`planning-day ${dayClass}`.trimEnd()}
-                  style={day===1 ? {gridColumnStart:weekday+1} : undefined}>
-                  <span>Dia {String(day).padStart(2,'0')}</span>
-                  <GroupedInput name={iso} data-validation-field="days" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
-                    onValueChange={value=>setDailyQuantities({...dailyQuantities,[iso]:value})}
-                    aria-label={`Quantidade em ${dateLabel(iso)}${chosen ? ' ('+chosen.unit+')' : ''}${holiday?' — feriado':''}`}/>
-                </label>;
-              })}
-            </div>
+          <legend className="visually-hidden">{monthLabel(month)}</legend>
+          <div className="planning-calendar-head" aria-hidden="true">{monthLabel(month)}</div>
+          <div className="planning-grid">
+            {planningWeekdays.map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
+            {firstWeekday>0 && <div className="planning-grid-offset" style={{gridColumn:`span ${firstWeekday}`}} aria-hidden="true"/>}
+            {planningDays.map(({iso,day,weekday})=>{
+              const holiday = holidays.includes(iso);
+              const weekend = weekday===0 || weekday===6;
+              const dayClass = holiday ? 'planning-holiday' : weekend ? 'planning-weekend' : '';
+              return <label key={iso} className={`planning-day ${dayClass}`.trimEnd()}>
+                <span className="planning-day-heading">
+                  <time dateTime={iso} aria-current={iso===today ? 'date' : undefined}>{String(day).padStart(2,'0')}</time>
+                  <span className="planning-day-weekday" aria-hidden="true">{planningWeekdays[weekday]}</span>
+                  {holiday && <span className="planning-day-holiday">Feriado</span>}
+                </span>
+                <GroupedInput name={iso} data-validation-field="days" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
+                  placeholder={holiday ? '—' : undefined}
+                  onValueChange={value=>setDailyQuantities(quantities=>({...quantities,[iso]:value}))}
+                  aria-label={`Quantidade em ${dateLabel(iso)}${chosen ? ' ('+chosen.unit+')' : ''}${holiday?' — feriado':''}`}/>
+              </label>;
+            })}
           </div>
         </fieldset>}
         {kind==='entry'&&<div className="form-grid"><Field label="Data prevista"><Input name="date" type="date" initial={initial?.date || month+'-01'}/></Field><Field label={chosen?'Quantidade programada ('+chosen.unit+')':'Quantidade programada'}><Quantity initial={initial?.quantity}/></Field></div>}
@@ -584,7 +591,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           <p>Defina uma senha temporária para <b>{existingProfile?.email}</b></p>
           <PasswordField label="Nova senha temporária" name="password" showRules autoComplete="new-password" placeholder="Informe a nova senha temporária"/>
         </>}
-        {kind==='revoke'&&<p>Revogar o acesso de <b>{existingProfile?.name}</b>? O histórico dos lançamentos continuará disponível</p>}
+        {kind==='revoke'&&<p>Excluir o perfil de <b>{existingProfile?.name}</b>? O histórico dos lançamentos continuará disponível</p>}
         {kind==='setProfileActive'&&<p>{title} de <strong>{existingProfile?.name}</strong>? {!operation.active&&'As sessões desse perfil serão encerradas'}</p>}
         {kind==='setHolidayActive'&&<p>{title} <strong>{catalogName}</strong>?</p>}
         {(planningReceiptDetails || planningInvoiceDetails)&&initial&&<div className="form-grid">

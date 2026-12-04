@@ -185,7 +185,6 @@ export function apply(data:Data,profile:Profile,input:Input) {
     case 'deleteEntry': {
       const entry = data.entries.find(record=>record.id===value(input,'id'));
       need(entry,'Programação não encontrada');
-      need(entry.canceled,'Cancele a programação antes de excluí-la');
       need(!hasPlanningLinks(data,entry.id),'A programação possui entregas ou recebimentos vinculados');
       data.entries = data.entries.filter(record=>record!==entry);
       log = `Excluiu programação de ${formatCode(entry.material)} / ${entry.supplier}: ${entry.date} · ${entry.quantity} · ${orderTypes[getOrderType(entry)]}`;

@@ -18,6 +18,10 @@ type InboxPage = {
   recent: InboxNotification[];
 };
 
+export function unreadNotificationLabel(count:number) {
+  return `${count} ${count===0 ? 'notificação não lida' : 'notificações não lidas'}`;
+}
+
 type InboxAction =
   | {action:'readNotification'|'unreadNotification'|'deleteNotification'; id:string}
   | {action:'readNotifications'|'deleteNotifications'};
@@ -160,8 +164,8 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
 
   return <section className="panel notification-inbox" aria-labelledby="inbox-title">
     <div className="panel-heading">
-      <div><h2 id="inbox-title">Mensagens recebidas</h2>
-        {data && <p>{data.unreadCount} {data.unreadCount===1 ? 'mensagem não lida' : 'mensagens não lidas'}</p>}
+      <div><h2 id="inbox-title">Notificações recebidas</h2>
+        {data && <p>{unreadNotificationLabel(data.unreadCount)}</p>}
       </div>
       {Boolean(data?.unreadCount) && <button className="button" type="button" disabled={pending} onClick={()=>void changeInbox({action:'readNotifications'})}>
         <CheckCheck size={16} aria-hidden="true"/> Marcar todas como lidas
@@ -276,7 +280,7 @@ export function DeleteIssuedNotifications({onDeleted}:{onDeleted:(count:number)=
         </div>
         <div className="dialog-footer">
           <button className="button" type="button" disabled={pending} onClick={()=>dialog.current?.close()}>Cancelar</button>
-          <button className="button notification-delete" type="submit" disabled={pending}>{pending?'Excluindo…':'Excluir notificações'}</button>
+          <button className="button primary" type="submit" disabled={pending}>{pending?'Excluindo…':'Excluir'}</button>
         </div>
       </form>
     </dialog>

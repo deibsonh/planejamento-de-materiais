@@ -204,7 +204,10 @@ export function isHoliday(data:PlanningData,date:string) {
 export const bootstrapNotificationId = 'bootstrap';
 export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[], active:true, notificationId:bootstrapNotificationId};
 const months = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-export function monthLabel(month: string) { return months[Number(month.slice(5)) - 1] + ' ' + month.slice(0,4); }
+export function monthLabel(month: string, abbreviated = false) {
+  const name = months[Number(month.slice(5)) - 1];
+  return `${abbreviated && name ? `${name.slice(0,3)}.` : name} ${month.slice(0,4)}`;
+}
 export function fmt(value: number, digits = 3) { return value.toLocaleString('pt-BR',{maximumFractionDigits:digits}); }
 export function formatCode(code:string) {
   return /^\d+$/.test(code) ? code.replace(/\B(?=(?:\d{3})+$)/g,'.') : code;

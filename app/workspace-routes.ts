@@ -8,7 +8,7 @@ export const workspacePages = {
   perfis:'Perfis',
   historico:'Histórico',
   notificacoes:'Notificações',
-  'caixa-de-entrada':'Caixa de entrada'
+  caixadeentrada:'Caixa de entrada'
 } as const;
 
 type PageSlug = keyof typeof workspacePages;

@@ -6,13 +6,13 @@ import { usePathname, useRouter } from 'next/navigation';
 import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
+import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
 import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
 import { OperationForm, type Operation } from './workspace-forms';
-import { DeleteIssuedNotifications, NewNotificationToast, NotificationComposer, NotificationInbox, useNotificationInbox } from './workspace-notifications';
+import { DeleteIssuedNotifications, NewNotificationToast, NotificationComposer, NotificationInbox, unreadNotificationLabel, useNotificationInbox } from './workspace-notifications';
 import { getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
 
 const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
@@ -62,19 +62,13 @@ const accessComparison: {label:string;access:(profile:AccessProfile)=>AccessCell
     label:`Acessa a página ${tab}`,
     access:(profile:AccessProfile)=>canViewTab(tab,{profile,canManageProfiles:canManageProfiles(profile)})
   })),
+  {label:'Acessa a caixa de entrada',access:profile=>canViewTab('Caixa de entrada',{profile,canManageProfiles:canManageProfiles(profile)})},
   {label:'Programação',access:profile=>operationAccess(profile,'Programação')},
   {label:'Entregas',access:profile=>operationAccess(profile,'Entregas')},
   {label:'Recebidos',access:profile=>operationAccess(profile,'Recebidos')},
-  {label:'Editar e excluir recebimentos',access:profile=>canManageOperation(profile,'Recebidos')},
   {label:'Excluir programações',access:canManageProfiles},
-  {label:'Exportar relatórios',access:()=>true},
   {label:'Exportar relatório de zeramento',access:profile=>canManageOperation(profile,'Recebidos')},
-  {label:'Gerenciar grupos de materiais',access:canManageReportGroups},
-  {label:'Gerenciar cadastros',access:hasAdministrationAccess},
-  {label:'Gerenciar perfis',access:canManageProfiles},
-  {label:'Consultar e limpar histórico',access:canManageProfiles},
-  {label:'Enviar notificações manuais',access:hasAdministrationAccess},
-  {label:'Receber notificações por perfil ou nível',access:profile=>profile.role!=='developer'}
+  {label:'Gerenciar grupos de materiais',access:canManageReportGroups}
 ];
 function AccessLevelComparison() {
   return <section className="panel profile-levels" aria-labelledby="profile-levels-title">
@@ -88,7 +82,7 @@ function AccessLevelComparison() {
           <th scope="col"><strong>Permissões</strong></th>
           {PROFILE_ROLES.map(role=>{
             const [level,name] = ACCESS_LEVELS[role].label.split(' - ');
-            return <th scope="col" key={role} data-access-role={role}>
+            return <th scope="col" key={role} data-access-role={role} aria-label={ACCESS_LEVELS[role].label} title={name}>
               <small>{level}</small><strong>{name}</strong>
             </th>;
           })}
@@ -98,9 +92,8 @@ function AccessLevelComparison() {
           {PROFILE_ROLES.map(role=>{
             const value = access({role});
             return <td key={role} data-access-role={role}>
-              {value===true ? <span className="access-granted">Sim</span>
-              : value===false ? <><span aria-hidden="true">—</span><span className="visually-hidden">Sem acesso</span></>
-              : <span className={value==='Consultar' ? undefined : 'access-granted'}>{value}</span>}
+              {value===false ? <><span aria-hidden="true">—</span><span className="visually-hidden">Sem acesso</span></>
+              : <span className="access-granted">{value===true ? 'Sim' : value}</span>}
             </td>;
           })}
         </tr>)}</tbody>
@@ -187,22 +180,40 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
     const labels = [...row.querySelectorAll<HTMLSpanElement>('.column-label')];
     if (labels.length<2) return;
     const edgePadding = 16;
+    const measureBody = table.classList.contains('movement-table') && !empty;
     const distributeColumns = () => {
       const visibleLabels = labels.filter(label=>label.getClientRects().length>0);
       const gapCount = visibleLabels.length-1;
       if (gapCount<1) return;
       setVisibleColumnCount(visibleLabels.length===labels.length ? undefined : visibleLabels.length);
+      const cells = visibleLabels.map(label=>label.parentElement!);
       const widths = visibleLabels.map(label=>label.getBoundingClientRect().width);
       const occupied = widths.reduce((total,width)=>total+width,2*edgePadding);
-      table.style.setProperty('--table-label-min-width',`${Math.ceil(occupied+32*gapCount)}px`);
+      let minimumGap = 32;
+      if (measureBody) {
+        // Measure the narrowest layout that fits the cell contents without splitting words.
+        table.style.tableLayout = 'auto';
+        table.style.width = 'min-content';
+        table.style.minWidth = '0';
+        cells.forEach(cell=>cell.style.removeProperty('width'));
+        const requiredGaps = cells.map((cell,index)=>{
+          const extra = cell.getBoundingClientRect().width-widths[index];
+          return index===0 || index===gapCount ? 2*(extra-edgePadding) : extra;
+        });
+        minimumGap = Math.max(minimumGap,...requiredGaps);
+        table.style.removeProperty('table-layout');
+        table.style.removeProperty('width');
+        table.style.removeProperty('min-width');
+      }
+      table.style.setProperty('--table-label-min-width',`${Math.ceil(occupied+minimumGap*gapCount)}px`);
       const minWidth = Number.parseFloat(getComputedStyle(table).minWidth) || 0;
       // The table's current width can still include column widths from before a resize.
       const gap = (Math.max(scroller.clientWidth,minWidth)-occupied)/gapCount;
-      visibleLabels.forEach((label,index)=>{
+      cells.forEach((cell,index)=>{
         const edge = index===0 || index===gapCount;
         // Split each gap equally between its two neighboring columns.
         const width = widths[index]+(edge ? edgePadding+gap/2 : gap);
-        label.parentElement!.style.width = `${width}px`;
+        cell.style.width = `${width}px`;
       });
     };
     distributeColumns();
@@ -210,7 +221,7 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
     observer.observe(scroller);
     labels.forEach(label=>observer.observe(label));
     return ()=>observer.disconnect();
-  },[columns.length]);
+  },[children,columns.length,empty,tableClassName]);
 
   return <div className="table-scroll"><table className={tableClassName ? `data-table ${tableClassName}` : 'data-table'}><thead><tr ref={header}>{columns.map((column,index)=><th key={index} scope="col"><span className="column-label">{column}</span></th>)}</tr></thead><tbody>
     {empty ? <tr><td colSpan={visibleColumnCount ?? columns.length} className="empty">{emptyLabel}</td></tr> : children}
@@ -570,10 +581,10 @@ export default function Workspace() {
   const entryStatuses = entries.map(entry=>planningStatus(entry,received(data,entry.id),today));
   const pendingCount = entryStatuses.filter(status=>status!=='Entregue').length;
   const counts = [
-    {label:'Entregas programadas',value:entries.length,caption:'Programações para este mês',icon:CalendarDays},
-    {label:'Entregas atrasadas',value:entryStatuses.filter(status=>status==='Atrasado').length,caption:'Programações com situação atrasado',icon:Clock3},
-    {label:'Entregas aguardando',value:shipments.filter(shipment=>shipmentSituation(shipment)==='Aguardando').length,caption:'Entregas aguardando aprovação',icon:Truck},
-    {label:'Entregas finalizadas',value:receipts.length,caption:'Recebidos com situação aprovado',icon:PackageCheck}
+    {label:'Entregas programadas',value:entries.length,description:'Programações do mês selecionado',icon:CalendarDays},
+    {label:'Entregas atrasadas',value:entryStatuses.filter(status=>status==='Atrasado').length,description:'Programações com prazo expirado',icon:Clock3},
+    {label:'Entregas aguardando',value:shipments.filter(shipment=>shipmentSituation(shipment)==='Aguardando').length,description:'Entregas pendentes de aprovação',icon:Truck},
+    {label:'Entregas finalizadas',value:receipts.length,description:'Registros de recebimento no mês',icon:PackageCheck}
   ];
   const overview = tab==='Dashboard';
   const planning = tab==='Programação';
@@ -646,7 +657,7 @@ export default function Workspace() {
         const invoiced = invoicedEntries.has(e.id);
         const urgent = getOrderType(e)==='urgent' && !invoiced;
         const linked = canPlan && hasPlanningLinks(planningData,e.id);
-        const canDeleteEntry = canDeletePlanning && Boolean(e.canceled) && !linked;
+        const canDeleteEntry = canDeletePlanning && !linked;
         const openEntry = !e.canceled && !e.closed && label!=='Entregue';
         const canEditEntry = canPlan && openEntry;
         const canRegisterDelivery = openEntry && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
@@ -659,7 +670,7 @@ export default function Workspace() {
           {quantityCell(balance,material?.unit)}
           <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          {showUnavailable || canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
+          {showUnavailable || canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || canDeleteEntry || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
             <ItemAction available={showUnavailable ? entriesWithReceipts.has(e.id) : canViewDetails} showUnavailable={showUnavailable}
               reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</ItemAction>
             <ItemAction available={invoiced} showUnavailable={showUnavailable}
@@ -675,14 +686,14 @@ export default function Workspace() {
             <ItemAction available={canPlan && Boolean(e.canceled)} showUnavailable={showUnavailable}
               reason="A programação precisa estar cancelada" onClick={()=>setOperation({kind:'undoCancel',id:e.id})}>Anular cancelamento</ItemAction>
             <ItemAction available={canDeleteEntry} showUnavailable={showUnavailable} danger
-              reason="A exclusão exige uma programação cancelada e sem vínculos" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
+              reason="A programação possui entregas ou recebimentos vinculados" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
           </RowActions> : <td/>}
         </tr>;
     };
     if (planning) return <PaginatedTable key={paginationKey}
       label="programação do mês" columns={columns} items={ordered} preserveOrder renderRow={renderRow} tableClassName="movement-table planning-month-table"
       pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}/>;
-    return <Table columns={columns} tableClassName="movement-table planning-month-table" empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados">{ordered.map(renderRow)}</Table>;
+    return <Table columns={columns} tableClassName="movement-table dashboard-deliveries-table" empty={!ordered.length} emptyLabel="Nenhuma entrega para hoje com os filtros selecionados">{ordered.map(renderRow)}</Table>;
   }
   const history = tab==='Histórico' ? data.history : [];
   const authorQuery = normalizeSearch(historyFilters.author);
@@ -720,7 +731,7 @@ export default function Workspace() {
         {state.demo && <span className="environment"><i/> Demonstração</span>}
         {canReceiveNotifications && <Link className="icon-button notification-bell" href={workspacePath('Caixa de entrada')}
           aria-current={tab==='Caixa de entrada' ? 'page' : undefined}
-          aria-label={notifications.unreadCount ? `Caixa de entrada, ${notifications.unreadCount} ${notifications.unreadCount===1?'mensagem não lida':'mensagens não lidas'}` : 'Caixa de entrada'}
+          aria-label={`Caixa de entrada, ${unreadNotificationLabel(notifications.unreadCount)}`}
           title="Caixa de entrada">
           <Bell size={20} aria-hidden="true"/>
           {notifications.unreadCount>0 && <span aria-hidden="true">{notifications.unreadCount>99 ? '99+' : notifications.unreadCount}</span>}
@@ -729,7 +740,16 @@ export default function Workspace() {
       <main className="content">
         <div className="page-heading"><div><h1>{tab}</h1><p>{panelDescriptions[tab]}</p></div>
           <div className="heading-actions">
-            {visiblePlanningMenu.some(item=>item.label===tab) && <div className="month-control"><button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button><label><CalendarDays size={16}/><span>{monthLabel(month)}</span><ChevronDown size={12}/><input type="month" aria-label="Selecionar mês" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label><button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button></div>}
+            {visiblePlanningMenu.some(item=>item.label===tab) && <div className="month-control">
+              <button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button>
+              <label>
+                <CalendarDays size={16}/>
+                <span className="month-label-full">{monthLabel(month)}</span>
+                <span className="month-label-short" title={monthLabel(month)}>{monthLabel(month,true)}</span>
+                <input type="month" aria-label="Selecionar mês" value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/>
+              </label>
+              <button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button>
+            </div>}
             {scheduledView && canPlan && <button className="button primary" onClick={()=>setOperation({kind:'entryMonth'})}><Plus size={17}/> Nova programação</button>}
             {tab==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
             {tab==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
@@ -750,9 +770,9 @@ export default function Workspace() {
         {tab==='Caixa de entrada' && canReceiveNotifications && <NotificationInbox key={profile.email} {...notifications} onOpen={openNotification}/>}
         {tab==='Dashboard' && <>
           <section className="hero"><div className="hero-content"><span className="hero-kicker"><CalendarDays size={14}/> PROGRAMAÇÃO DO MÊS</span><h2>{monthLabel(month)}</h2><p>{pendingCount ? `${pendingCount} ${pendingCount===1 ? 'programação' : 'programações'} com situação em andamento` : 'Nenhuma programação pendente neste mês'}</p><button onClick={()=>go('Programação')}>Ver programação <ArrowRight size={15}/></button></div><HeroArt/></section>
-          <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,caption,icon:Icon})=><article key={label} className="metric"><span className="metric-icon"><Icon size={19} aria-hidden="true"/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{caption}</p></article>)}</section>
+          <section className="metrics" aria-label="Indicadores do mês">{counts.map(({label,value,description,icon:Icon})=><article key={label} className="metric"><span className="metric-icon"><Icon size={19} aria-hidden="true"/></span><div className="metric-value">{value.toLocaleString('pt-BR')}</div><h3>{label}</h3><p>{description}</p></article>)}</section>
         </>}
-        {scheduledView&& <section className={planning?'panel movement-panel':'panel'}>
+        {scheduledView&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>{overview?'Entregas de hoje':'Programação do mês'}</h2>
@@ -974,7 +994,7 @@ export default function Workspace() {
             <PaginatedTable label="perfis de acesso" columns={['Nome do perfil','E-mail','Nível de acesso','Ações']} items={data.profiles} emptyLabel="Nenhum perfil cadastrado" renderRow={p=>{
               const {active} = p;
               const ownProfile = profile.email===p.email;
-              const accessAction = active ? 'Desativar acesso' : 'Reativar acesso';
+              const accessAction = active ? 'Desativar perfil' : 'Reativar acesso';
               return <tr key={p.email}>
                 <td><div className="profile-name"><strong>{p.name}</strong>{!active&&<Badge label="Inativo" tone="gray"/>}</div></td><td>{p.email}</td><td>{ACCESS_LEVELS[p.role].label}</td>
                 <RowActions label={`Ações de ${p.name}`}>
@@ -982,9 +1002,9 @@ export default function Workspace() {
                   {!state.demo&&<button type="button" onClick={()=>setOperation({kind:'resetPassword',id:p.email})}>Redefinir senha</button>}
                   <button type="button" disabled={ownProfile} onClick={()=>setOperation({kind:'setProfileActive',id:p.email,active:!active})}>{accessAction}</button>
                   {showUnavailable && <button type="button" disabled title={active?'O perfil já está ativo':'O perfil já está inativo'}>
-                    {active?'Reativar acesso':'Desativar acesso'}
+                    {active?'Reativar acesso':'Desativar perfil'}
                   </button>}
-                  <button type="button" className="danger" disabled={ownProfile} onClick={()=>setOperation({kind:'revoke',id:p.email})}>Revogar acesso</button>
+                  <button type="button" className="danger" disabled={ownProfile} onClick={()=>setOperation({kind:'revoke',id:p.email})}>Excluir perfil</button>
                 </RowActions>
               </tr>;
             }}/>

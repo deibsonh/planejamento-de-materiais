@@ -6,7 +6,9 @@ const config: NextConfig = {
     return [
       {source:'/visao-geral',destination:'/dashboard',permanent:true},
       {source:'/enviar-notificacoes',destination:'/notificacoes',permanent:true},
-      {source:'/perfis-de-acesso',destination:'/perfis',permanent:true}
+      {source:'/perfis-de-acesso',destination:'/perfis',permanent:true},
+      {source:'/caixa-de-entrada',destination:'/caixadeentrada',permanent:true},
+      {source:'/mensagens',destination:'/caixadeentrada',permanent:true}
     ];
   }
 };
