@@ -5,7 +5,7 @@ import { Fragment, useEffect, useRef, useState, type ComponentProps, type FormEv
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { accountInput, accountWithPasswordInput } from '@/lib/account-input';
 import { CATALOG_NAME_LIMIT, materialFormInput, operationFormInputs, profileFormInput, supplierFormInput, validPlannedQuantity } from '@/lib/form-input';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, holidaysForMonth, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, received, REGISTERED_UNITS, round, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, productionDayBlock, productionDayLabels, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
 
 const deletionTitles = {
   deleteEntry:'Excluir programação',
@@ -17,15 +17,18 @@ const titles = {
   ...deletionTitles,
   accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação', undoCancel:'Anular cancelamento',
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
-  holiday:'Novo feriado', pdfMaterialGroup:'Novo grupo de materiais',
+  supplierMaterial:'Novo vínculo',
+  holiday:'Novo feriado', productionDayException:'Nova exceção de produção', pdfMaterialGroup:'Novo grupo de materiais',
   receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
 };
 const catalogOperations = {
   material:{editTitle:'Editar material',deleteTitle:'Excluir material',deleteAction:'deleteMaterial',subject:'o material'},
   pdfMaterialGroup:{editTitle:'Editar grupo de materiais',deleteTitle:'Excluir grupo de materiais',deleteAction:'deletePdfMaterialGroup',subject:'o grupo'},
   supplier:{editTitle:'Editar fornecedor',deleteTitle:'Excluir fornecedor',deleteAction:'deleteSupplier',subject:'o fornecedor'},
+  supplierMaterial:{editTitle:'Editar vínculo',deleteTitle:'Excluir vínculo',deleteAction:'deleteSupplierMaterial',subject:'o vínculo'},
   conversion:{editTitle:'Editar conversão',deleteTitle:'Excluir conversão',deleteAction:'deleteConversion',subject:'a conversão'},
-  holiday:{editTitle:'Editar feriado',deleteTitle:'Excluir feriado',deleteAction:'deleteHoliday',subject:'o feriado'}
+  holiday:{editTitle:'Editar feriado',deleteTitle:'Excluir feriado',deleteAction:'deleteHoliday',subject:'o feriado'},
+  productionDayException:{editTitle:'Editar exceção de produção',deleteTitle:'Excluir exceção de produção',deleteAction:'deleteProductionDayException',subject:'a exceção'}
 };
 export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:string;entryId?:string} & (
   {kind:Exclude<keyof typeof titles,'setProfileActive'|'setHolidayActive'|'clearHistory'>} | {kind:'setProfileActive'|'setHolidayActive';id:string;active:boolean} | {kind:'clearHistory';historyIds:string[]}
@@ -130,15 +133,22 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const [separateForZeroing,setSeparateForZeroing] = useState(initialSeparateLoad);
   const lockedEntryId = kind==='shipment' ? shipment?.entry : undefined;
   const shipmentOrder = kind==='shipment' && data.entries.find(entry=>entry.id===(lockedEntryId ?? operation.entryId));
-  const initialScope = kind==='conversion' ? previousScope : movement ?? initial;
-  const holidays = kind==='entryMonth' ? holidaysForMonth(data,month) : [];
+  const linkForm = kind==='supplierMaterial';
+  const catalogPair = kind==='conversion' || linkForm;
+  const initialScope = catalogPair ? previousScope : movement ?? initial;
+  const planningForm = kind==='entryMonth' || kind==='entry';
+  const movementForm = kind==='shipment' || kind==='receipt';
+  const filterSuppliersByMaterial = planningForm || movementForm;
+  const retainedScope = kind==='entry' ? initial : movement;
   const existingHoliday = kind==='holiday'||kind==='setHolidayActive' ? data.holidays.find(holiday=>holiday.date===id) : undefined;
+  const existingProductionException = kind==='productionDayException' ? data.productionDayExceptions?.find(item=>item.date===id) : undefined;
   const [annualHoliday,setAnnualHoliday] = useState(existingHoliday?.annual ?? false);
-  const planningDays = kind==='entryMonth' ? calendarDays(month) : [];
+  const planningDays = kind==='entryMonth' ? calendarDays(month).map(day=>({...day,block:productionDayBlock(data,day.iso)})) : [];
   const firstWeekday = planningDays[0]?.weekday ?? 0;
   const today = kind==='entryMonth' ? currentPlanningDay() : undefined;
   const [dailyQuantities,setDailyQuantities] = useState<Record<string,string>>({});
-  const [supplier,setSupplier] = useState(initialScope?.supplier || '');
+  const [supplier,setSupplier] = useState(()=>initialScope &&
+    (!filterSuppliersByMaterial || supplierMaterialAvailable(data,initialScope,retainedScope)) ? initialScope.supplier : '');
   const [material,setMaterial] = useState(initialScope?.material || '');
   const [unit,setUnit] = useState(receiptFromPlanning ? '' : movement?.unit ?? '');
   const [quantity,setQuantity] = useState(movement && !receiptFromPlanning ? quantityInputValue(movement.quantity) : '');
@@ -159,10 +169,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     firstEmpty?.focus();
   },[]);
   const chosen = data.materials.find(m=>m.id===material);
-  const canSchedule = Boolean(supplier && chosen && allowed(profile,{supplier,material}));
-  const plannedEntries = kind==='entryMonth' && canSchedule ? planningDays.flatMap(({iso})=>{
+  const supplierOptions = data.suppliers.filter(name=>filterSuppliersByMaterial
+    ? allowed(profile,{supplier:name,material}) && supplierMaterialAvailable(data,{supplier:name,material},retainedScope)
+    : hasOperationalAccess(profile) || profile.scopes.some(scope=>scope.supplier===name));
+  const canSchedule = Boolean(chosen && supplierOptions.includes(supplier));
+  const plannedEntries = kind==='entryMonth' && canSchedule ? planningDays.flatMap(({iso,block})=>{
     const raw = dailyQuantities[iso]?.trim();
-    if (!raw || holidays.includes(iso)) return [];
+    if (!raw || block) return [];
     const quantity = parseQuantity(raw);
     return quantity===0 ? [] : [{date:iso,quantity}];
   }) : [];
@@ -242,8 +255,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   });
   const allocationBlocked = kind==='receipt' && !editingReceipt && available.length>0 && !missingReceiptConversion && Number.isFinite(convert) && convert>0
     && (hasUnconfirmedExcess || unallocated!==0);
-  const kindsWithScope = ['receipt','entry','entryMonth','shipment','conversion'];
-  const scoped = !deleting && kindsWithScope.includes(kind);
+  const scoped = !deleting && (planningForm || movementForm || catalogPair);
   const title = pendingShipment ? 'Aprovar entrega' : catalog && deleting ? catalog.deleteTitle : catalog && (id || previousScope) ? catalog.editTitle :
     kind==='profile'&&existingProfile ? 'Editar perfil' : kind==='setProfileActive'&&operation.active ? 'Reativar acesso' :
     movement ? kind==='shipment'?'Editar entrega':'Editar recebido' : kind==='setHolidayActive'&&operation.active ? 'Reativar feriado' : titles[kind];
@@ -251,6 +263,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const submitLabel = deleting || confirmingDeletion ? 'Confirmar exclusão' : kind==='rejectShipment'||kind==='undoShipmentRejection'||kind==='cancel'||kind==='undoCancel'||kind==='revoke'||kind==='setProfileActive'||kind==='setHolidayActive' ? title :
     pendingShipment ? 'Aprovar entrega' : 'Salvar';
   const catalogName = kind==='material' && existingMaterial ? `${existingMaterial.name} (${formatCode(existingMaterial.id)})` :
+    existingProductionException ? `${productionDayLabels[existingProductionException.status]} de ${dateLabel(existingProductionException.date)}` :
     kind==='supplier' ? id : existingGroup ? existingGroup.name : existingHoliday ? `${existingHoliday.description} (${dateLabel(existingHoliday.date)})` :
     previousScope && `${previousScope.supplier} / ${data.materials.find(m=>m.id===previousScope.material)?.name ?? formatCode(previousScope.material)}`;
   const planningReceiptDetails = kind==='planningReceiptDetails';
@@ -272,11 +285,6 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     setMaterial(nextMaterial);
     setUnit('');
     if(kind==='receipt')setAllocations([{entry:'',amount:'',close:false}]);
-  }
-  function changeSupplier(nextSupplier:string) {
-    const keepMaterial = (kind==='entryMonth' || kind==='shipment' || kind==='receipt') &&
-      (!nextSupplier || allowed(profile,{supplier:nextSupplier,material}));
-    changeScope(nextSupplier,keepMaterial ? material : '');
   }
   function moveGroupMaterial(index:number, offset:number) {
     setGroupMaterialIds(ids=>{
@@ -315,11 +323,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
       planningDays.forEach(({iso})=>delete input[iso]);
       input.days = plannedEntries;
     }
-    if (kind==='conversion' && !deleting) {
-      input.factor = parseQuantity(String(form.factor));
-      if (previousScope) Object.assign(input,{previousSupplier:previousScope.supplier,previousMaterial:previousScope.material});
+    if (kind==='conversion' && !deleting) input.factor = parseQuantity(String(form.factor));
+    if (catalogPair && previousScope) {
+      if (deleting) Object.assign(input,previousScope);
+      else Object.assign(input,{previousSupplier:previousScope.supplier,previousMaterial:previousScope.material});
     }
-    if (kind==='conversion' && deleting) Object.assign(input,previousScope);
     if (kind==='shipment'||kind==='receipt') input.quantity = amount;
     if (kind==='shipment') {
       input.entry = lockedEntryId ?? form.entry;
@@ -362,6 +370,28 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     catch(error){onError(error instanceof Error ? error.message:'Não foi possível salvar');}
     finally{setSaving(false);}
   }
+  const scopeLocked = Boolean(receiptShipment || editingReceipt || lockedEntryId);
+  const materialOptions = !scoped || linkForm ? data.materials : data.materials.filter(({id})=>filterSuppliersByMaterial
+    ? hasOperationalAccess(profile) || profile.scopes.some(scope=>scope.material===id)
+    : allowed(profile,{supplier,material:id}));
+  const supplierPlaceholder = filterSuppliersByMaterial && !material ? 'Selecione primeiro o material'
+    : filterSuppliersByMaterial && !supplierOptions.length ? 'Nenhum fornecedor vinculado' : 'Selecione um fornecedor';
+  const supplierField = scoped && <Field label="Fornecedor">
+    <select data-validation-field="supplier" value={supplier} disabled={scopeLocked || (filterSuppliersByMaterial && !supplierOptions.length)}
+      onChange={e=>changeScope(e.target.value,filterSuppliersByMaterial || linkForm ? material : '')}>
+      <option value="">{supplierPlaceholder}</option>
+      {supplierOptions.map(name=><option key={name}>{name}</option>)}
+    </select>
+  </Field>;
+  const materialField = scoped && <Field label="Material">
+    <select data-validation-field="material" value={material} disabled={scopeLocked}
+      onChange={e=>changeScope(filterSuppliersByMaterial ? '' : supplier,e.target.value)}>
+      <option value="">Selecione um material</option>
+      {materialOptions.map(m=><option key={m.id} value={m.id}>
+        {m.name} · {formatCode(m.id)}{kind==='entryMonth' ? ' · '+m.unit : ''}
+      </option>)}
+    </select>
+  </Field>;
   return <dialog ref={dialog} className={kind==='entryMonth'?'dialog planning-dialog':'dialog'} aria-labelledby="operation-title" onCancel={e=>{e.preventDefault();if(!saving)onClose();}} onClick={e=>{if(e.target===dialog.current&&!saving)onClose();}}>
     <form className="dialog-content" noValidate onSubmit={submit} onChange={clearChangedFieldError}>
       <div className="dialog-head">
@@ -379,9 +409,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           </>}
         </div>}
         {scoped && <div className="form-grid">
-          <Field label="Fornecedor"><select data-validation-field="supplier" value={supplier} disabled={Boolean(receiptShipment || editingReceipt || lockedEntryId)} onChange={e=>changeSupplier(e.target.value)}><option value="">Selecione um fornecedor</option>{data.suppliers.filter(s=>hasOperationalAccess(profile)||profile.scopes.some(p=>p.supplier===s)).map(s=><option key={s}>{s}</option>)}</select></Field>
-          <Field label="Material"><select data-validation-field="material" value={material} disabled={Boolean(receiptShipment || editingReceipt || lockedEntryId)} onChange={e=>changeScope(supplier,e.target.value)}><option value="">Selecione um material</option>{data.materials.filter(m=>allowed(profile,{supplier,material:m.id})).map(m=><option key={m.id} value={m.id}>{m.name} · {formatCode(m.id)}{kind==='entryMonth' ? ' · '+m.unit : ''}</option>)}</select></Field>
-          {(kind==='entryMonth'||kind==='entry')&&<Field label="Tipo de pedido" wide>
+          {filterSuppliersByMaterial || linkForm ? <>{materialField}{supplierField}</> : <>{supplierField}{materialField}</>}
+          {planningForm&&<Field label="Tipo de pedido" wide>
             <select name="orderType" defaultValue={getOrderType(initial)}>
               {Object.entries(orderTypes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
             </select>
@@ -393,20 +422,17 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           <div className="planning-grid">
             {planningWeekdays.map(day=><span key={day} className="planning-weekday" aria-hidden="true">{day}</span>)}
             {firstWeekday>0 && <div className="planning-grid-offset" style={{gridColumn:`span ${firstWeekday}`}} aria-hidden="true"/>}
-            {planningDays.map(({iso,day,weekday})=>{
-              const holiday = holidays.includes(iso);
-              const weekend = weekday===0 || weekday===6;
-              const dayClass = holiday ? 'planning-holiday' : weekend ? 'planning-weekend' : '';
-              return <label key={iso} className={`planning-day ${dayClass}`.trimEnd()}>
+            {planningDays.map(({iso,day,weekday,block})=>{
+              return <label key={iso} className={block ? 'planning-day planning-blocked' : 'planning-day'}>
                 <span className="planning-day-heading">
                   <time dateTime={iso} aria-current={iso===today ? 'date' : undefined}>{String(day).padStart(2,'0')}</time>
                   <span className="planning-day-weekday" aria-hidden="true">{planningWeekdays[weekday]}</span>
-                  {holiday && <span className="planning-day-holiday">Feriado</span>}
+                  {block && <span className="planning-day-block">{block}</span>}
                 </span>
-                <GroupedInput name={iso} data-validation-field="days" disabled={!canSchedule || holiday || saving} value={dailyQuantities[iso] ?? ''}
-                  placeholder={holiday ? '—' : undefined}
+                <GroupedInput name={iso} data-validation-field="days" disabled={!canSchedule || Boolean(block) || saving} value={block ? '' : dailyQuantities[iso] ?? ''}
+                  placeholder={block ? '—' : undefined}
                   onValueChange={value=>setDailyQuantities(quantities=>({...quantities,[iso]:value}))}
-                  aria-label={`Quantidade em ${dateLabel(iso)}${chosen ? ' ('+chosen.unit+')' : ''}${holiday?' — feriado':''}`}/>
+                  aria-label={`Quantidade em ${dateLabel(iso)}${chosen ? ' ('+chosen.unit+')' : ''}${block ? ' · '+block : ''}`}/>
               </label>;
             })}
           </div>
@@ -417,13 +443,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             {lockedEntryId ? <input readOnly value={shipmentOrder ? `${scheduledOrderLabel(shipmentOrder)} · ${fmt(balanceFor(shipmentOrder))} ${chosen?.unit ?? ''}`.trim() : lockedEntryId}/> :
               <select className="scheduled-order-select" key={JSON.stringify([supplier,material])} name="entry" disabled={!available.length}
                 defaultValue={available.some(entry=>entry.id===operation.entryId) ? operation.entryId : ''}>
-                <option value="">{!supplier || !material ? 'Selecione o fornecedor e o material' : available.length ? 'Selecione um pedido' : 'Nenhum pedido com saldo pendente'}</option>
+                <option value="">{!supplier || !material ? 'Selecione o material e o fornecedor' : available.length ? 'Selecione um pedido' : 'Nenhum pedido com saldo pendente'}</option>
                 {available.map(entry=><option key={entry.id} value={entry.id}>{scheduledOrderLabel(entry)} · {fmt(balanceFor(entry))} {chosen?.unit}</option>)}
               </select>}
           </Field>
           <Field label="Data de entrega"><Input name="date" type="date" initial={shipment?.date ?? (shipmentOrder ? shipmentOrder.date : currentPlanningDay())}/></Field>
         </div>}
-        {(kind==='receipt'||kind==='shipment')&&<>
+        {movementForm&&<>
           <div className="form-grid">
             <Field label="Quantidade na nota fiscal"><GroupedInput name="quantity" value={quantity} onValueChange={changeInvoiceQuantity}/></Field>
             <Field label="Unidade na nota fiscal">{kind==='shipment' ? <CatalogUnitSelect initial={shipment?.unit}/> :
@@ -573,6 +599,17 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             <option value="true">Todos os anos</option>
           </select></Field>
         </div>}
+        {kind==='productionDayException'&&!deleting&&<div className="form-grid">
+          <Field label="Data"><Input name="date" type="date" initial={existingProductionException?.date}/></Field>
+          <Field label="Ação"><select name="status" defaultValue={existingProductionException?.status ?? ''}>
+            <option value="" disabled>Selecione a ação</option>
+            <option value="blocked">{productionDayLabels.blocked}</option>
+            <option value="released">{productionDayLabels.released}</option>
+          </select></Field>
+          <Field label="Observação" wide>
+            <textarea name="notes" rows={3} maxLength={1000} defaultValue={existingProductionException?.notes}/>
+          </Field>
+        </div>}
         {confirmingDeletion&&<>
           {kind==='deleteEntry'&&<p>Excluir definitivamente a programação de <strong>{initial && formatCode(initial.material)}</strong> para <strong>{initial?.supplier}</strong> em <strong>{initial && dateLabel(initial.date)}</strong>?</p>}
           {kind==='deleteShipmentLogged'&&<p>A entrega de <strong>{shipment?.supplier}</strong> em <strong>{shipment && dateLabel(shipment.date)}</strong> será excluída</p>}
@@ -618,8 +655,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
           const details = <>
             <div className="form-grid">
               {!planningReceiptDetails&&<>
-                <Field label="Fornecedor"><input readOnly value={receipt.supplier}/></Field>
                 <Field label="Material"><input readOnly value={`${detailsMaterial ? detailsMaterial.name+' · ' : ''}${formatCode(receipt.material)}`}/></Field>
+                <Field label="Fornecedor"><input readOnly value={receipt.supplier}/></Field>
               </>}
               <Field label="Quantidade na nota fiscal"><input readOnly value={planningReceiptDetails ? fmt(receipt.quantity) : `${fmt(receipt.quantity)} ${receipt.unit}`.trim()}/></Field>
               {planningReceiptDetails ? <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(unit=>unit.value===receipt.unit)?.label ?? receipt.unit}/></Field> : finalQuantity}
@@ -659,7 +696,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
       <div className="dialog-footer">
         {kind==='entryMonth'&&<output className="planning-total">{canSchedule
           ? <>Total informado<strong>{fmt(plannedTotal)}{chosen ? ' '+chosen.unit : ''}</strong></>
-          : 'Selecione o fornecedor e o material para preencher as quantidades'}</output>}
+          : chosen && !supplierOptions.length ? 'Vincule um fornecedor a este material em Cadastros'
+          : 'Selecione o material e depois o fornecedor para preencher as quantidades'}</output>}
         {kind==='holiday'&&!deleting&&annualHoliday&&<small className="holiday-note">O ano escolhido não afeta a recorrência</small>}
         <button type="button" className="button" disabled={saving} onClick={onClose}>{readonly?'Fechar':'Cancelar'}</button>
         {!readonly&&<button type="submit" className="button primary" disabled={saving}>{saving ? deleting||confirmingDeletion?'Excluindo…':'Salvando…' : submitLabel}</button>}</div>

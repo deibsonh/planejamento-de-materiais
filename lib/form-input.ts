@@ -25,8 +25,9 @@ const scope = z.object({
 });
 export const orderTypeInput = z.enum(Object.keys(orderTypes) as OrderType[],{error:'Selecione o tipo de pedido'}).optional();
 export const separateForZeroingInput = z.boolean({error:'Informe a classificação da carga'}).optional();
-const planningScope = scope.extend({orderType:orderTypeInput});
-const movement = scope.extend({
+const materialFirstScope = z.object({material:scope.shape.material,supplier:scope.shape.supplier});
+const planningScope = materialFirstScope.extend({orderType:orderTypeInput});
+const movement = materialFirstScope.extend({
   quantity:quantity('Informe uma quantidade válida na nota fiscal'),
   unit,
   date:date('Informe uma data de entrega válida'),
@@ -49,7 +50,16 @@ export const changePasswordFormInput = z.object({
   confirmation:password('Repita a nova senha')
 }).refine(input=>input.password===input.confirmation,{path:['confirmation'],message:'As senhas não coincidem'});
 
+export const productionDayExceptionInput = z.object({
+  date:date('Informe uma data válida'),
+  status:z.enum(['blocked','released'],{error:'Selecione bloqueio ou liberação'}),
+  active:z.enum(['true','false'],{error:'Selecione uma situação'}).transform(value=>value==='true').optional(),
+  notes:z.string().trim().max(1000,'Informe uma observação com até 1.000 caracteres').optional()
+});
+
 export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
+  productionDayException:productionDayExceptionInput,
+  supplierMaterial:materialFirstScope,
   entry:planningScope.extend({
     date:date('Informe uma data prevista válida'),
     quantity:quantity('Informe uma quantidade programada válida')

@@ -1,7 +1,7 @@
-import type { Data, Entry } from './model';
+import { withSupplierMaterials, type Data, type Entry } from './model';
 export const demoMonth = '2026-12';
 export function demoData(): Data {
-  const data: Data = {
+  const data: Omit<Data,'supplierMaterials'> = {
     materials:[{id:'52.301',name:'Cimento granel',type:'Cimento',unit:'kg'},{id:'22.829',name:'Brita 0',type:'Pedra',unit:'kg'},
       {id:'21.275',name:'Brita 1',type:'Pedra',unit:'kg'},{id:'56.157',name:'Areia fina',type:'Areia',unit:'m³'},
       {id:'20.014',name:'Areia média',type:'Areia',unit:'m³'},{id:'99.012',name:'Carvão coque',type:'Coque',unit:'kg'}],
@@ -44,5 +44,5 @@ export function demoData(): Data {
     ...[['Said','22.829'],['Itaporanga','20.014'],['CRS','56.157']].map(([name,material]) => ({email:name.toLowerCase()+'@parceiro.demo',name,role:'partner' as const,scopes:[{material,supplier:name}],active:true,notificationId:'demo-'+name.toLowerCase()})),
     {email:'baldacim@parceiro.demo',name:'Baldacim',role:'partner',scopes:[{material:'22.829',supplier:'Said'},{material:'20.014',supplier:'Itaporanga'}],active:true,notificationId:'demo-baldacim'}
   ];
-  return data;
+  return withSupplierMaterials(data);
 }

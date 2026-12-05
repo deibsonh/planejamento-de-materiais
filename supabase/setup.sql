@@ -11,6 +11,7 @@ grant select, insert, update on public.planning_workspace to service_role;
 insert into public.planning_workspace (id, payload) values (1, '{
   "materials": [],
   "suppliers": [],
+  "supplierMaterials": [],
   "entries": [],
   "shipments": [],
   "receipts": [],

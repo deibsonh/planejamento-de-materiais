@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
-import { bootstrapNotificationId, demoProfile, type Data, type Profile } from './model';
+import { bootstrapNotificationId, demoProfile, withSupplierMaterials, type Data, type Profile } from './model';
 import { demoData } from './seed';
 import { adminEmail, readSession, type Credentials } from './passwords';
 
@@ -55,7 +55,7 @@ function db() {
 const demoFile = '.data/planejamento-v2.json';
 async function loadDemo():Promise<Data> {
   try {
-    return JSON.parse(await readFile(demoFile,'utf8')) as Data;
+    return withSupplierMaterials(JSON.parse(await readFile(demoFile,'utf8')));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return demoData();
@@ -66,7 +66,7 @@ export async function load():Promise<{data:Data; credentials:Credentials; versio
   const {data,error} = await db().from('planning_workspace').select('payload,version').eq('id',1).single();
   if (error) throw error;
   const {credentials,...workspace} = data.payload as Data & {credentials:Credentials};
-  return {data:workspace,credentials,version:data.version};
+  return {data:withSupplierMaterials(workspace),credentials,version:data.version};
 }
 export async function countLoginAttempt(email:string) {
   const {data,error} = await db().rpc('planning_allow_login',{account:email});

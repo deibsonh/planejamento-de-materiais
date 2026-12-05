@@ -6,16 +6,21 @@ import { usePathname, useRouter } from 'next/navigation';
 import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
+import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, Link2, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
 import { OperationForm, type Operation } from './workspace-forms';
 import { DeleteIssuedNotifications, NewNotificationToast, NotificationComposer, NotificationInbox, unreadNotificationLabel, useNotificationInbox } from './workspace-notifications';
-import { getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
+import { catalogPages, catalogPath, getCatalogPage, getWorkspaceTab, overviewPath, workspacePath, type Tab } from './workspace-routes';
 
 const toastIcons = {info:Info,success:CircleCheck,warning:TriangleAlert,error:CircleAlert,default:Bell} as const;
+const catalogPageIcons = {
+  'materiais-e-fornecedores':Package,
+  'vinculos-e-conversoes':Link2,
+  'feriados-e-calendario':CalendarDays
+};
 type ToastMessage = {type:keyof typeof toastIcons;title:string;description:string};
 function Toast({message,onDismiss}:{message:ToastMessage;onDismiss:()=>void}) {
   const Icon = toastIcons[message.type];
@@ -51,9 +56,9 @@ function canViewTab(tab:Tab,{profile,canManageProfiles}:{profile:AccessProfile|n
   if (tab==='Caixa de entrada') return profile.role!=='developer';
   return true;
 }
-type AccessCell = boolean | 'Operar' | 'Consultar' | 'Escopo autorizado';
+type AccessCell = boolean | 'Operar' | 'Consultar' | 'Parcial';
 function operationAccess(profile:AccessProfile,tab:'Programação'|'Entregas'|'Recebidos'):AccessCell {
-  if (profile.role==='partner' && tab==='Entregas') return 'Escopo autorizado';
+  if (profile.role==='partner' && tab==='Entregas') return 'Parcial';
   if (canManageOperation(profile,tab)) return 'Operar';
   return canViewTab(tab,{profile,canManageProfiles:canManageProfiles(profile)}) && 'Consultar';
 }
@@ -101,13 +106,12 @@ function AccessLevelComparison() {
     </div>
   </section>;
 }
-const panelDescriptions: Record<Tab,string> = {
+const panelDescriptions: Partial<Record<Tab,string>> = {
   'Dashboard':'Acompanhe a programação e o andamento das entregas de materiais',
   'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha',
   'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras',
   'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação',
   'Relatórios':'Consulte e exporte os dados do mês selecionado',
-  'Cadastros':'Gerencie materiais, fornecedores, regras de conversão e feriados',
   'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
   'Histórico':'Consulte quem fez cada alteração no planejamento',
   'Notificações':'Envie comunicados e gerencie as notificações emitidas',
@@ -180,7 +184,8 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
     const labels = [...row.querySelectorAll<HTMLSpanElement>('.column-label')];
     if (labels.length<2) return;
     const edgePadding = 16;
-    const measureBody = table.classList.contains('movement-table') && !empty;
+    const allowBodyWrapping = table.classList.contains('registered-deliveries-table');
+    const measureBody = table.classList.contains('movement-table') && !empty && !allowBodyWrapping;
     const distributeColumns = () => {
       const visibleLabels = labels.filter(label=>label.getClientRects().length>0);
       const gapCount = visibleLabels.length-1;
@@ -189,7 +194,7 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
       const cells = visibleLabels.map(label=>label.parentElement!);
       const widths = visibleLabels.map(label=>label.getBoundingClientRect().width);
       const occupied = widths.reduce((total,width)=>total+width,2*edgePadding);
-      let minimumGap = 32;
+      let minimumGap = allowBodyWrapping ? 26 : 32;
       if (measureBody) {
         // Measure the narrowest layout that fits the cell contents without splitting words.
         table.style.tableLayout = 'auto';
@@ -307,7 +312,7 @@ function ReportExportLinks({type,month,group}:{type:ReportType;month:string;grou
       aria-label={`Baixar ${label} · ${REPORTS[type].title}`}>{label}</a>;
   });
 }
-const catalogSubjects = {material:'material',pdfMaterialGroup:'grupo',supplier:'fornecedor',conversion:'conversão',holiday:'feriado'} as const;
+const catalogSubjects = {material:'material',pdfMaterialGroup:'grupo',supplier:'fornecedor',supplierMaterial:'vínculo',conversion:'conversão',holiday:'feriado',productionDayException:'exceção'} as const;
 function CatalogActions({operation,label,onOpen,children}:{operation:Operation & {kind:keyof typeof catalogSubjects};label:string;onOpen:(value:Operation)=>void;children?:ReactNode}) {
   return <RowActions label={'Ações de '+label}>
     <button type="button" onClick={()=>onOpen(operation)}>Editar {catalogSubjects[operation.kind]}</button>
@@ -349,7 +354,9 @@ export default function Workspace() {
   const router = useRouter();
   const pathname = usePathname();
   const [state,setState] = useState<State|null>(null);
-  const requestedTab = getWorkspaceTab(pathname.slice(1)) ?? 'Dashboard';
+  const [section, subpage] = pathname.slice(1).split('/');
+  const requestedTab = getWorkspaceTab(section) ?? 'Dashboard';
+  const catalogPage = requestedTab==='Cadastros' ? getCatalogPage(subpage) ?? catalogPages[0] : undefined;
   const restricted = Boolean(state?.data && !canViewTab(requestedTab,state));
   const tab = restricted ? 'Dashboard' : requestedTab;
   const [failure,setFailure] = useState('');
@@ -373,7 +380,7 @@ export default function Workspace() {
     setStatusFilter(tab==='Programação' ? inProgressFilter : '');
     setOperation(null);
     setMobile(false);
-  },[tab]);
+  },[tab,catalogPage]);
   useEffect(()=>{if (restricted) router.replace(workspacePath(tab));},[restricted,router,tab]);
   async function reload() {
     const response = await fetch('/api/data',{cache:'no-store'});
@@ -407,7 +414,7 @@ export default function Workspace() {
         : {type:'warning',title:'Acesso desativado',description:'O perfil perdeu o acesso ao portal'});
     } else if (input.action==='clearHistory') {
       setToast({type:'success',title:'Histórico atualizado',description:'Os registros selecionados foram excluídos'});
-    } else if (['deleteEntry','deleteMaterial','deletePdfMaterialGroup','deleteSupplier','deleteConversion','deleteHoliday','deleteShipmentLogged','deleteReceiptLogged'].includes(String(input.action))) {
+    } else if (['deleteEntry','deleteMaterial','deletePdfMaterialGroup','deleteSupplier','deleteSupplierMaterial','deleteConversion','deleteHoliday','deleteProductionDayException','deleteShipmentLogged','deleteReceiptLogged'].includes(String(input.action))) {
       setToast({type:'success',title:'Registro excluído',description:'O registro foi removido da listagem'});
     } else if (input.action==='entryMonth') {
       setToast({type:'success',title:'Programação salva',description:'As quantidades informadas foram registradas no calendário'});
@@ -712,7 +719,11 @@ export default function Workspace() {
     <aside className={'sidebar '+(mobile?'mobile-open':'')}>
       <span className="app-title"><AppName/></span>
       <div className="nav"><p>PLANEJAMENTO</p>{visiblePlanningMenu.map(({label,icon:Icon})=><Link key={label} href={workspacePath(label)} aria-current={tab===label?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}
-        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({section,label=section,icon:Icon})=><Link key={section} href={workspacePath(section)} aria-current={tab===section?'page':undefined} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>)}</>}
+        {visibleAdministrationMenu.length>0&&<><p>ADMINISTRAÇÃO</p>{visibleAdministrationMenu.map(({section,label=section,icon:Icon})=>{
+          const href = workspacePath(section);
+          const current = tab===section ? pathname===href ? 'page' : 'location' : undefined;
+          return <Link key={section} href={href} aria-current={current} onClick={()=>setMobile(false)}><Icon size={17}/>{label}</Link>;
+        })}</>}
       </div>
       <div className="sidebar-bottom">
         <div className="account-wrap">
@@ -738,7 +749,7 @@ export default function Workspace() {
         </Link>}
       </div></header>
       <main className="content">
-        <div className="page-heading"><div><h1>{tab}</h1><p>{panelDescriptions[tab]}</p></div>
+        <div className="page-heading"><div><h1>{tab}</h1>{panelDescriptions[tab] && <p>{panelDescriptions[tab]}</p>}</div>
           <div className="heading-actions">
             {visiblePlanningMenu.some(item=>item.label===tab) && <div className="month-control">
               <button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button>
@@ -793,11 +804,11 @@ export default function Workspace() {
             </div>
             {toolbar()}
           </div>
-          <PaginatedTable key={paginationKey} label="entregas" tableClassName="movement-table delivery-receipt-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número da nota fiscal','Número do frete','Situação','Ações']}
+          <PaginatedTable key={paginationKey} label="entregas" tableClassName="movement-table delivery-receipt-table registered-deliveries-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número do frete','Situação','Ações']}
             items={deliveryRows} preserveOrder renderRow={({shipment:s,situation})=>
               <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
-                {quantityCell(s.quantity,s.unit)}<td>{s.nf||blank}</td><td>{s.freight||blank}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
+                {quantityCell(s.quantity,s.unit)}<td>{s.freight||blank}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
                 {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
                   <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
                     const receipt = data.receipts.find(record=>record.shipment===s.id);
@@ -820,8 +831,8 @@ export default function Workspace() {
             </div>
             {toolbar()}
           </div>
-          <PaginatedTable key={paginationKey} label="recebidos" tableClassName="movement-table delivery-receipt-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Quantidade final','Número da nota fiscal','Número do frete','Situação','Ações']}
+          <PaginatedTable key={paginationKey} label="recebidos" tableClassName="movement-table delivery-receipt-table received-materials-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
+            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número do frete','Situação','Ações']}
             emptyLabel="Nenhum recebimento para os filtros selecionados"
             items={receiptRows} preserveOrder renderRow={row=>{
               const r = 'receipt' in row ? row.receipt : undefined;
@@ -833,8 +844,7 @@ export default function Workspace() {
                 [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
               return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
                 <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>{quantityCell(movement.quantity,movement.unit)}
-                {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
-                <td>{movement.nf||blank}</td><td>{movement.freight||blank}</td>
+                <td>{movement.freight||blank}</td>
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
                 {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
                   {(!r || showUnavailable) && <>
@@ -859,20 +869,6 @@ export default function Workspace() {
             }}/>
         </section>}
         {tab==='Relatórios'&&canViewTab(tab,state)&& <div className="report-grid">
-          {canManageGroups && <section className="panel catalog-table">
-            <div className="panel-heading">
-              <div><h2>Grupos de materiais</h2><p>Consulte os grupos usados nos relatórios</p></div>
-              <button type="button" className="button" onClick={()=>setOperation({kind:'pdfMaterialGroup'})}>
-                <Plus size={16} aria-hidden="true"/> Novo grupo
-              </button>
-            </div>
-            <PaginatedTable label="grupos de materiais" columns={['Grupo','Materiais','Máximo por página','Ações']} items={reportGroups} emptyLabel="Nenhum grupo cadastrado"
-              renderRow={group=><tr key={group.id}>
-                <td><strong>{group.name}</strong></td><td>{group.materialIds.length}</td>
-                <td>{group.materialsPerPage}</td>
-                <CatalogActions operation={{kind:'pdfMaterialGroup',id:group.id}} label={`grupo ${group.name}`} onOpen={setOperation}/>
-              </tr>}/>
-          </section>}
           <section className="panel" aria-labelledby="report-export-title">
             <div className="panel-heading">
               <div>
@@ -905,13 +901,36 @@ export default function Workspace() {
               </fieldset>
             </div>
           </section>
+          {canManageGroups && <section className="panel catalog-table">
+            <div className="panel-heading">
+              <div><h2>Grupos de materiais</h2><p>Consulte os grupos usados nos relatórios</p></div>
+              <button type="button" className="button" onClick={()=>setOperation({kind:'pdfMaterialGroup'})}>
+                <Plus size={16} aria-hidden="true"/> Novo grupo
+              </button>
+            </div>
+            <PaginatedTable label="grupos de materiais" pageSizeOptions={planningPageSizes} columns={['Grupo','Materiais','Máximo por página','Ações']} items={reportGroups} emptyLabel="Nenhum grupo cadastrado"
+              renderRow={group=><tr key={group.id}>
+                <td><strong>{group.name}</strong></td><td>{group.materialIds.length}</td>
+                <td>{group.materialsPerPage}</td>
+                <CatalogActions operation={{kind:'pdfMaterialGroup',id:group.id}} label={`grupo ${group.name}`} onOpen={setOperation}/>
+              </tr>}/>
+          </section>}
         </div>}
-        {tab==='Cadastros'&&canViewTab(tab,state)&& <div className="stack catalog">
+        {tab==='Cadastros'&&catalogPage&&canViewTab(tab,state)&& <>
+          <nav className="catalog-navigation" aria-label="Páginas de Cadastros">
+            {catalogPages.map(({slug,label})=>{
+              const Icon = catalogPageIcons[slug];
+              return <Link key={slug} href={catalogPath(slug)} aria-current={catalogPage.slug===slug?'page':undefined}>
+                <Icon size={17} aria-hidden="true"/><span>{label}</span>
+              </Link>;
+            })}
+          </nav>
+          {catalogPage.slug==='materiais-e-fornecedores'&&<div className="stack catalog">
           <section className="panel catalog-table">
             <div className="panel-heading">
               <div>
                 <h2>Materiais</h2>
-                <p>Gerencie os materiais</p>
+                <p>Gerencie os dados dos materiais</p>
               </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'material'})}>
                 <Plus size={16} aria-hidden="true"/> Novo material
@@ -927,7 +946,7 @@ export default function Workspace() {
             <div className="panel-heading">
               <div>
                 <h2>Fornecedores</h2>
-                <p>Gerencie os fornecedores</p>
+                <p>Gerencie os dados dos fornecedores</p>
               </div>
               <button type="button" className="button" onClick={()=>setOperation({kind:'supplier'})}>
                 <Plus size={16} aria-hidden="true"/> Novo fornecedor
@@ -940,6 +959,33 @@ export default function Workspace() {
                   <td>{details?.code ? formatCode(details.code) : blank}</td><td><strong>{name}</strong></td><td>{details?.responsible || blank}</td>
                   <td>{details?.email || blank}</td><td>{details?.contact || blank}</td>
                   <CatalogActions operation={{kind:'supplier',id:name}} label={`fornecedor ${name}`} onOpen={setOperation}/>
+                </tr>;
+              }}/>
+          </section>
+          </div>}
+          {catalogPage.slug==='vinculos-e-conversoes'&&<div className="stack catalog">
+          <section className="panel catalog-table">
+            <div className="panel-heading">
+              <div>
+                <h2>Materiais por fornecedor</h2>
+                <p>Relacionamento dos materiais com seu fornecedor</p>
+              </div>
+              <button type="button" className="button" disabled={!data.suppliers.length || !data.materials.length}
+                onClick={()=>setOperation({kind:'supplierMaterial'})}>
+                <Plus size={16} aria-hidden="true"/> Novo vínculo
+              </button>
+            </div>
+            <PaginatedTable label="vínculos de materiais" tableClassName="catalog-material-links" columns={['Código do material','Material','Código do fornecedor','Fornecedor','Ações']} items={data.supplierMaterials}
+              pageSizeOptions={catalogPageSizes} emptyLabel={data.suppliers.length && data.materials.length ? 'Nenhum vínculo cadastrado' :
+                'Cadastre os fornecedores e materiais que deseja vincular'} renderRow={link=>{
+                const materialName = materials.get(link.material)?.name;
+                const materialCode = formatCode(link.material);
+                const supplierCode = getSupplierDetails(data,link.supplier)?.code;
+                return <tr key={JSON.stringify([link.supplier,link.material])}>
+                  <td>{materialCode}</td><td>{materialName || blank}</td>
+                  <td>{supplierCode ? formatCode(supplierCode) : blank}</td><td>{link.supplier}</td>
+                  <CatalogActions operation={{kind:'supplierMaterial',scope:link}} onOpen={setOperation}
+                    label={`vínculo de ${link.supplier} com ${materialName || materialCode}`}/>
                 </tr>;
               }}/>
           </section>
@@ -963,6 +1009,8 @@ export default function Workspace() {
                 </tr>;
               }}/>
           </section>
+          </div>}
+          {catalogPage.slug==='feriados-e-calendario'&&<div className="stack catalog">
           <section className="panel catalog-table">
             <div className="panel-heading">
               <div>
@@ -988,10 +1036,30 @@ export default function Workspace() {
                 </tr>;
               }}/>
           </section>
-        </div>}
+          <section className="panel catalog-table">
+            <div className="panel-heading">
+              <div>
+                <h2>Bloqueio e Liberação</h2>
+                <p>Sábados e domingos ficam bloqueados por padrão</p>
+              </div>
+              <button type="button" className="button" onClick={()=>setOperation({kind:'productionDayException'})}>
+                <Plus size={16} aria-hidden="true"/> Nova exceção
+              </button>
+            </div>
+            <PaginatedTable label="exceções de produção" tableClassName="catalog-production-exceptions" pageSizeOptions={catalogPageSizes} columns={['Data','Ação','Observação','Opções']}
+              items={(data.productionDayExceptions ?? []).toSorted((a,b)=>b.date.localeCompare(a.date))} preserveOrder
+              emptyLabel="Nenhuma exceção de produção cadastrada" renderRow={item=><tr key={item.date}>
+                <td><strong><time dateTime={item.date}>{dateLabel(item.date)}</time></strong></td>
+                <td>{productionDayLabels[item.status]}</td>
+                <td className="production-exception-notes">{item.notes || '—'}</td>
+                <CatalogActions operation={{kind:'productionDayException',id:item.date}} label={`exceção de ${dateLabel(item.date)}`} onOpen={setOperation}/>
+              </tr>}/>
+          </section>
+          </div>}
+        </>}
         {tab==='Perfis'&&canViewTab(tab,state)&& <>
           <section className="panel catalog-table profiles-table"><div className="panel-heading"><div><h2>Perfis cadastrados</h2><p>Gerencie os perfis</p></div></div>
-            <PaginatedTable label="perfis de acesso" columns={['Nome do perfil','E-mail','Nível de acesso','Ações']} items={data.profiles} emptyLabel="Nenhum perfil cadastrado" renderRow={p=>{
+            <PaginatedTable label="perfis de acesso" pageSizeOptions={planningPageSizes} columns={['Nome do perfil','E-mail','Nível de acesso','Ações']} items={data.profiles} emptyLabel="Nenhum perfil cadastrado" renderRow={p=>{
               const {active} = p;
               const ownProfile = profile.email===p.email;
               const accessAction = active ? 'Desativar perfil' : 'Reativar acesso';

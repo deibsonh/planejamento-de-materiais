@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, isHoliday, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, PROFILE_ROLES, received, REGISTERED_UNITS, round, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
-import { CATALOG_NAME_LIMIT, orderTypeInput, separateForZeroingInput } from './form-input';
+import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, productionDayBlock, productionDayLabels, PROFILE_ROLES, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
+import { CATALOG_NAME_LIMIT, orderTypeInput, productionDayExceptionInput, separateForZeroingInput } from './form-input';
 import { publishOperationalNotification, removeNotificationRecipient, renameNotificationScope } from './notifications';
 import { ForbiddenError, isBootstrapAdmin, UserError } from './server';
 type Input = Record<string, unknown>;
@@ -40,6 +40,10 @@ function date(input:Input,key:string) {
 function month(input:Input) {
   return date({d:value(input,'month')+'-01'},'d').slice(0,7);
 }
+function requireProductionDay(data:Data,day:string) {
+  const block = productionDayBlock(data,day);
+  need(!block,`${dateLabel(day)}: ${block==='Feriado' ? 'feriado' : 'dia bloqueado para produção'}`);
+}
 function readOrderType(input:Input,previous?:Entry) {
   const result = orderTypeInput.safeParse(input.orderType);
   need(result.success,'Selecione o tipo de pedido');
@@ -73,6 +77,7 @@ function renameReferences(data:Data,field:keyof Scope,previous:string,next:strin
   data.shipments = rename(data.shipments);
   data.receipts = rename(data.receipts);
   data.conversions = rename(data.conversions);
+  data.supplierMaterials = rename(data.supplierMaterials);
   data.profiles = data.profiles.map(profile=>({...profile,scopes:rename(profile.scopes)}));
   renameNotificationScope(data,field,previous,next);
 }
@@ -83,7 +88,8 @@ function describeConversion(conversion:Conversion) {
 export const profileActions = new Set(['profile','resetPassword','setProfileActive','revoke']);
 const administrationActions = new Set([
   'material','deleteMaterial','supplier','deleteSupplier','conversion','deleteConversion',
-  'holiday','setHolidayActive','deleteHoliday'
+  'supplierMaterial','deleteSupplierMaterial',
+  'holiday','setHolidayActive','deleteHoliday','productionDayException','deleteProductionDayException'
 ]);
 function notifyDeliveryDecision(data:Data,profile:Profile,shipment:Shipment,trigger:'deliveryApproved'|'deliveryRejected') {
   const {date,quantity,unit,creatorId} = shipment;
@@ -107,7 +113,9 @@ const historyCategories:Partial<Record<string,HistoryCategory>> = {
   entry:'Programação',entryMonth:'Programação',cancel:'Programação',undoCancel:'Programação',deleteEntry:'Programação',
   shipment:'Entregas',deleteShipmentLogged:'Entregas',rejectShipment:'Recebidos',undoShipmentRejection:'Recebidos',receipt:'Recebidos',deleteReceiptLogged:'Recebidos',
   material:'Cadastros',deleteMaterial:'Cadastros',supplier:'Cadastros',deleteSupplier:'Cadastros',
+  supplierMaterial:'Cadastros',deleteSupplierMaterial:'Cadastros',
   conversion:'Cadastros',deleteConversion:'Cadastros',holiday:'Cadastros',setHolidayActive:'Cadastros',deleteHoliday:'Cadastros',
+  productionDayException:'Cadastros',deleteProductionDayException:'Cadastros',
   profile:'Perfis de acesso',resetPassword:'Perfis de acesso',setProfileActive:'Perfis de acesso',revoke:'Perfis de acesso',
   pdfMaterialGroup:'Relatórios',deletePdfMaterialGroup:'Relatórios'
 };
@@ -140,12 +148,13 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const previous = data.entries.find(e => e.id === value(input,'id'));
       need(!value(input,'id') || previous,'Linha da programação não encontrada');
       need(!previous?.canceled && !previous?.closed,'Linha encerrada ou cancelada');
+      need(supplierMaterialAvailable(data,item,previous),'Vincule o material ao fornecedor em Cadastros');
       const orderType = readOrderType(input,previous);
       const quantity = round(number(input,'quantity'));
       need(quantity > 0,'Informe uma quantidade de pelo menos 0,001');
       const plannedDate = date(input,'date');
-      const retainsDelivery = previous?.date===plannedDate && same(previous,item);
-      need(retainsDelivery || !isHoliday(data,plannedDate),`Não é possível programar entregas no feriado de ${dateLabel(plannedDate)}`);
+      const retainsDelivery = previous?.date===plannedDate && same(previous,item) && quantity<=previous.quantity;
+      if (!retainsDelivery) requireProductionDay(data,plannedDate);
       if (previous) {
         const actual = received(data,previous.id);
         need(actual < previous.quantity,'Não é possível editar uma programação concluída');
@@ -163,6 +172,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
     }
     case 'entryMonth': {
       const item = scope(data,input,profile);
+      need(supplierMaterialAvailable(data,item),'Vincule o material ao fornecedor em Cadastros');
       const orderType = readOrderType(input);
       const selected = month(input);
       const days = z.array(inputObject).min(1).max(31).safeParse(input.days);
@@ -171,7 +181,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const entries = days.data.map(fields=>{
         const plannedDate = date(fields,'date');
         need(plannedDate.startsWith(selected+'-') && !seen.has(plannedDate),'Use dias distintos do mês selecionado');
-        need(!isHoliday(data,plannedDate),`Não é possível programar entregas no feriado de ${dateLabel(plannedDate)}`);
+        requireProductionDay(data,plannedDate);
         seen.add(plannedDate);
         const quantity = round(number(fields,'quantity'));
         need(quantity > 0,'Informe uma quantidade de pelo menos 0,001');
@@ -202,6 +212,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
     case 'undoCancel': {
       const entry = data.entries.find(record=>record.id===value(input,'id'));
       need(entry?.canceled,'Selecione uma programação cancelada');
+      requireProductionDay(data,entry.date);
       entry.canceled = false;
       log = `Anulou o cancelamento de ${formatCode(entry.material)} / ${entry.supplier}: ${entry.date} · ${entry.quantity} · ${orderTypes[getOrderType(entry)]}`;
       break;
@@ -215,6 +226,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(!previous || !data.receipts.some(receipt=>receipt.shipment===key),
         'Não é possível alterar esta entrega porque existe um recebimento aprovado vinculado');
       const item = scope(data,input,profile);
+      need(supplierMaterialAvailable(data,item,previous),'Vincule o material ao fornecedor em Cadastros');
       const entryId = previous?.entry ?? required(input,'entry','o pedido programado');
       const entry = data.entries.find(e=>e.id===entryId);
       need(entry && same(entry,item),'Selecione a programação correspondente à entrega');
@@ -293,6 +305,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const shipmentId = previous?.shipment ?? approval;
       const approvedDelivery = shipmentId ? data.shipments.find(record=>record.id===shipmentId && same(record,item)) : undefined;
       need(!shipmentId || approvedDelivery,'Entrega inválida para esse recebimento');
+      need(supplierMaterialAvailable(data,item,previous ?? approvedDelivery),'Vincule o material ao fornecedor em Cadastros');
       need(!approvedDelivery?.rejected,'Esta entrega foi reprovada');
       const classification = separateForZeroingInput.safeParse(input.separateForZeroing);
       need(classification.success,'Informe a classificação da carga');
@@ -386,6 +399,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(material,'Material não encontrado');
       need(!hasCatalogLinks(data,'material',key),'Este material está vinculado à programação, a entregas, recebimentos, conversões ou perfis de acesso');
       data.materials = data.materials.filter(m=>m!==material);
+      data.supplierMaterials = data.supplierMaterials.filter(link=>link.material!==key);
       data.pdfMaterialGroups = data.pdfMaterialGroups.map(group=>({...group,materialIds:group.materialIds.filter(id=>id!==key)}));
       log = `Excluiu material ${formatCode(material.id)} · ${material.name}`;
       break;
@@ -424,8 +438,32 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(data.suppliers.includes(key),'Fornecedor não encontrado');
       need(!hasCatalogLinks(data,'supplier',key),'Este fornecedor está vinculado à programação, a entregas, recebimentos, conversões ou perfis de acesso');
       data.suppliers = data.suppliers.filter(s=>s!==key);
+      data.supplierMaterials = data.supplierMaterials.filter(link=>link.supplier!==key);
       delete data.supplierDetails[key];
       log = 'Excluiu fornecedor ' + key;
+      break;
+    }
+    case 'supplierMaterial': {
+      const item = scope(data,input,profile);
+      const original = {supplier:value(input,'previousSupplier'),material:value(input,'previousMaterial')};
+      const previous = data.supplierMaterials.find(link=>same(link,original));
+      need(!(original.supplier || original.material) || previous,'Vínculo não encontrado');
+      need(!data.supplierMaterials.some(link=>link!==previous && same(link,item)),'Este material já está vinculado ao fornecedor');
+      if (previous) {
+        data.supplierMaterials = data.supplierMaterials.map(link=>link===previous ? item : link);
+        log = `Alterou vínculo de ${previous.supplier} / ${formatCode(previous.material)} para ${item.supplier} / ${formatCode(item.material)}`;
+      } else {
+        data.supplierMaterials.push(item);
+        log = `Vinculou ${formatCode(item.material)} a ${item.supplier}`;
+      }
+      break;
+    }
+    case 'deleteSupplierMaterial': {
+      const item = {supplier:value(input,'supplier'),material:value(input,'material')};
+      const link = data.supplierMaterials.find(link=>same(link,item));
+      need(link,'Vínculo não encontrado');
+      data.supplierMaterials = data.supplierMaterials.filter(record=>record!==link);
+      log = `Removeu o vínculo de ${formatCode(item.material)} com ${item.supplier}`;
       break;
     }
     case 'conversion': {
@@ -541,6 +579,31 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(holiday,'Feriado não encontrado');
       data.holidays = holidays.filter(item=>item!==holiday);
       log = `Excluiu feriado de ${dateLabel(holiday.date)} · ${holiday.description}`;
+      break;
+    }
+    case 'productionDayException': {
+      const parsed = productionDayExceptionInput.safeParse(input);
+      if (!parsed.success) throw new UserError(parsed.error.issues[0].message);
+      const key = value(input,'id');
+      const exceptions = data.productionDayExceptions ?? [];
+      const previous = exceptions.find(item=>item.date===key);
+      need(!key || previous,'Exceção de produção não encontrada');
+      const {date:day,status,active=previous?.active ?? true,notes=previous?.notes ?? ''} = parsed.data;
+      const exception = {date:day,status,active,notes};
+      need(!exceptions.some(item=>item!==previous && item.date===exception.date),'Já existe uma exceção de produção para esta data');
+      data.productionDayExceptions = previous
+        ? exceptions.map(item=>item===previous ? exception : item)
+        : [...exceptions,exception];
+      const change = previous ? `${productionDayLabels[previous.status]} de ${dateLabel(previous.date)} → ` : '';
+      log = `${previous?'Alterou':'Cadastrou'} exceção de produção: ${change}${productionDayLabels[status]} de ${dateLabel(day)} · ${active?'Ativa':'Inativa'}`;
+      break;
+    }
+    case 'deleteProductionDayException': {
+      const exceptions = data.productionDayExceptions ?? [];
+      const previous = exceptions.find(item=>item.date===value(input,'id'));
+      need(previous,'Exceção de produção não encontrada');
+      data.productionDayExceptions = exceptions.filter(item=>item!==previous);
+      log = `Excluiu exceção de produção: ${productionDayLabels[previous.status]} de ${dateLabel(previous.date)}`;
       break;
     }
     case 'pdfMaterialGroup': {

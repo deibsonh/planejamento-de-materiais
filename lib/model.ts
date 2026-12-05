@@ -57,6 +57,8 @@ type ConversionOperation = 'divide' | 'multiply';
 export type Receipt = Scope & { id: string; date: string; quantity: number; unit: string; converted: number; factor: number; operation: ConversionOperation | 'identity'; nf: string; freight: string; shipment: string; allocations: Allocation[]; author: string };
 export type Conversion = Scope & { unit: string; factor: number; operation: ConversionOperation };
 export type Holiday = {date:string; description:string; active:boolean; annual:boolean};
+export const productionDayLabels = {blocked:'Bloqueio',released:'Liberação'} as const;
+export type ProductionDayException = {date:string; status:keyof typeof productionDayLabels; active?:boolean; notes?:string};
 export const MAX_MATERIALS_PER_PAGE = 6;
 export type MaterialGroupSelection = {materials: Material[]; groupName: string; materialsPerPage: number};
 type PdfMaterialGroup = { id: string; name: string; materialIds: string[]; materialsPerPage: number };
@@ -81,7 +83,9 @@ type HistoryRecord = {
 export type PlanningData = {
   materials: Material[]; suppliers: string[]; entries: Entry[]; shipments: Shipment[]; receipts: Receipt[];
   conversions: Conversion[]; profiles: Profile[];
+  supplierMaterials: Scope[];
   holidays: Holiday[];
+  productionDayExceptions?: ProductionDayException[];
   pdfMaterialGroups: PdfMaterialGroup[];
   supplierDetails: Record<string,SupplierDetails>;
   history: HistoryRecord[];
@@ -90,6 +94,22 @@ export type Data = PlanningData & {
   bootstrapAccount?: Pick<Profile,'email'|'name'>;
   notifications: StoredNotification[];
 };
+
+export function withSupplierMaterials(data:Omit<Data,'supplierMaterials'> & {supplierMaterials?:Scope[]}):Data {
+  if (data.supplierMaterials) return {...data,supplierMaterials:data.supplierMaterials};
+  const materials = new Set(data.materials.map(({id})=>id));
+  const suppliers = new Set(data.suppliers);
+  const links = new Map<string,Scope>();
+  for (const {supplier,material} of [...data.entries,...data.conversions,...data.shipments,...data.receipts]) {
+    if (suppliers.has(supplier) && materials.has(material)) links.set(JSON.stringify([supplier,material]),{supplier,material});
+  }
+  return {...data,supplierMaterials:[...links.values()]};
+}
+
+export function supplierMaterialAvailable(data:PlanningData,item:Scope,previous?:Scope) {
+  const matches = (scope:Scope) => scope.supplier===item.supplier && scope.material===item.material;
+  return Boolean(previous && matches(previous)) || data.supplierMaterials.some(matches);
+}
 
 export function getPdfMaterials(data:PlanningData,groupId:string):MaterialGroupSelection|undefined {
   const group = data.pdfMaterialGroups.find(item=>item.id===groupId);
@@ -175,6 +195,7 @@ export function scopePlanningData(data: PlanningData, profile: Profile): Plannin
     shipments:data.shipments.filter(shipment=>allowed(profile,shipment)),
     receipts:data.receipts.filter(receipt=>allowed(profile,receipt)),
     conversions:data.conversions.filter(conversion=>allowed(profile,conversion)),
+    supplierMaterials:data.supplierMaterials.filter(link=>allowed(profile,link)),
     suppliers:data.suppliers.filter(supplier=>profile.scopes.some(scope=>scope.supplier===supplier)),
     materials:data.materials.filter(material=>materialIds.has(material.id))};
 }
@@ -198,8 +219,12 @@ export function holidaysForMonth(data:PlanningData,month:string):string[] {
   }
   return [...holidays].sort();
 }
-export function isHoliday(data:PlanningData,date:string) {
-  return holidaysForMonth(data,date.slice(0,7)).includes(date);
+export function productionDayBlock(data:PlanningData,date:string) {
+  const exception = data.productionDayExceptions?.find(item=>item.date===date && item.active!==false);
+  if (exception) return exception.status==='blocked' ? 'Bloqueado' : undefined;
+  if (holidaysForMonth(data,date.slice(0,7)).includes(date)) return 'Feriado';
+  const weekday = new Date(date).getUTCDay();
+  return weekday===0 || weekday===6 ? 'Bloqueado' : undefined;
 }
 export const bootstrapNotificationId = 'bootstrap';
 export const demoProfile: Profile = {email:'planejamento@materiais.demo', name:'Administrador', role:'admin', scopes:[], active:true, notificationId:bootstrapNotificationId};
