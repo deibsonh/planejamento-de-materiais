@@ -164,7 +164,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
         log = `Alterou ${formatCode(previous.material)} / ${previous.supplier}: ${previous.date} · ${previous.quantity} · ${orderTypes[getOrderType(previous)]} → ${formatCode(item.material)} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
         Object.assign(previous,{...item,date:plannedDate,quantity,orderType});
       } else {
-        data.entries.push({...item,id,date:plannedDate,quantity,orderType});
+        data.entries.push({...item,id,date:plannedDate,quantity,orderType,author});
         publishOperationalNotification(data,profile,{trigger:'planningLineCreated',scope:item,date:plannedDate});
         log = `Incluiu ${formatCode(item.material)} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
       }
@@ -185,7 +185,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
         seen.add(plannedDate);
         const quantity = round(number(fields,'quantity'));
         need(quantity > 0,'Informe uma quantidade de pelo menos 0,001');
-        return {...item,id:randomUUID(),date:plannedDate,quantity,orderType};
+        return {...item,id:randomUUID(),date:plannedDate,quantity,orderType,author};
       });
       data.entries.push(...entries);
       publishOperationalNotification(data,profile,{trigger:'planningCreated',scope:item,month:selected,days:entries.length});

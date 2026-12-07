@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { getWorkspaceTab, workspacePages, workspacePath } from '../../workspace-routes';
+import { getWorkspaceTab, workspacePages, workspacePath, workspaceTabLabel } from '../../workspace-routes';
 
 export const dynamicParams = false;
 
@@ -8,7 +8,8 @@ export function generateStaticParams() {
 }
 
 export async function generateMetadata({params}:{params:Promise<{section:string}>}) {
-  return {title:`${getWorkspaceTab((await params).section)} | Planejamento de Materiais`};
+  const tab = getWorkspaceTab((await params).section);
+  return {title:tab ? `${workspaceTabLabel(tab)} | Planejamento de Materiais` : 'Planejamento de Materiais'};
 }
 
 export default async function WorkspacePage({params}:{params:Promise<{section:string}>}) {

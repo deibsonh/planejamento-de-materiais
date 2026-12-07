@@ -22,7 +22,7 @@ export type Material = { id: string; name: string; unit: string; type: MaterialT
 export type SupplierDetails = { code: string; responsible: string; email: string; contact: string };
 export const orderTypes = {normal:'Normal',extra:'Extra',monthly:'Mensal',urgent:'Urgente'} as const;
 export type OrderType = keyof typeof orderTypes;
-export type Entry = Scope & { id: string; date: string; quantity: number; orderType: OrderType; canceled?: boolean; closed?: boolean };
+export type Entry = Scope & { id: string; date: string; quantity: number; orderType: OrderType; author?: string; canceled?: boolean; closed?: boolean };
 export function getOrderType(entry?: Pick<Entry,'orderType'>): OrderType {
   return entry?.orderType ?? 'normal';
 }

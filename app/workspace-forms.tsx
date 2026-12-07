@@ -16,6 +16,7 @@ const deletionTitles = {
 } as const;
 const titles = {
   ...deletionTitles,
+  records:'Ver registros',
   accountSettings:'Configurações', entry:'Editar programação', entryMonth:'Nova programação', receipt:'Registrar recebido', shipment:'Registrar entrega', cancel:'Cancelar programação', undoCancel:'Anular cancelamento',
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
   supplierMaterial:'Novo vínculo',
@@ -32,7 +33,8 @@ const catalogOperations = {
   productionDayException:{editTitle:'Editar exceção de produção',deleteTitle:'Excluir exceção de produção',deleteAction:'deleteProductionDayException',subject:'a exceção'}
 };
 export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:string;entryId?:string} & (
-  {kind:Exclude<keyof typeof titles,'setProfileActive'|'setHolidayActive'|'clearHistory'>} | {kind:'setProfileActive'|'setHolidayActive';id:string;active:boolean} | {kind:'clearHistory';historyIds:string[]}
+  {kind:Exclude<keyof typeof titles,'setProfileActive'|'setHolidayActive'|'clearHistory'|'records'>} | {kind:'setProfileActive'|'setHolidayActive';id:string;active:boolean} | {kind:'clearHistory';historyIds:string[]}
+  | {kind:'records';record:'Programação'|'Entrega'|'Recebimento';author?:string}
 );
 type Props = {operation:Operation;profile:Profile;data:PlanningData;month:string;demo:boolean;onClose:()=>void;onSave:(input:Record<string,unknown>)=>Promise<void>;onError:(message:string)=>void;notification:ReactNode};
 type AllocationRow = {entry:string;amount:string;close:boolean};
@@ -286,7 +288,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const planningInvoiceDetails = kind==='planningInvoiceDetails';
   const planningDetailsMaterial = planningReceiptDetails || planningInvoiceDetails ? data.materials.find(record=>record.id===initial?.material) : undefined;
   const accountLocked = kind==='accountSettings' && profile.role==='developer';
-  const readonly = accountLocked || kind==='receiptDetails' || planningReceiptDetails || planningInvoiceDetails;
+  const readonly = accountLocked || kind==='records' || kind==='receiptDetails' || planningReceiptDetails || planningInvoiceDetails;
   const invoicesToDisplay = planningInvoiceDetails
     ? planningInvoices(data.shipments,data.receipts).filter(invoice=>invoice.entry===operation.entryId)
       .sort((a,b)=>b.date.localeCompare(a.date))
@@ -414,6 +416,9 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         <button type="button" className="icon-button" aria-label="Fechar" disabled={saving} onClick={onClose}><X size={20}/></button>
       </div>
       <div className="form-content">
+        {kind==='records' && <div className="form-grid">
+          <Field wide label={`${operation.record} · Criado por`}><input readOnly value={operation.author?.trim() || 'Autoria não registrada'}/></Field>
+        </div>}
         {kind==='accountSettings' && <div className="form-grid">
           <Field label="Nome"><input name="name" defaultValue={profile.name} disabled={accountLocked} placeholder="Informe seu nome" autoComplete="name"/></Field>
           <Field label="E-mail"><input name="email" type="email" defaultValue={profile.email} disabled={accountLocked} placeholder="Informe seu e-mail" autoComplete="email"/></Field>

@@ -13,6 +13,7 @@ export const workspacePages = {
 
 type PageSlug = keyof typeof workspacePages;
 export type Tab = typeof workspacePages[PageSlug];
+export const workspaceTabLabel = (tab:Tab) => tab==='Programação' ? 'Programações' : tab;
 export const overviewPath = '/dashboard';
 
 export const catalogPages = [
