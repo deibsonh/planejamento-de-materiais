@@ -812,10 +812,11 @@ export default function Workspace() {
             {toolbar()}
           </div>
           <PaginatedTable key={paginationKey} label="entregas" tableClassName="movement-table delivery-receipt-table registered-deliveries-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número do frete','Situação','Ações']}
+            columns={['Entrega','Material','Fornecedor','Nota fiscal','Frete','Quantidade','Situação','Ações']}
             items={deliveryRows} preserveOrder renderRow={({shipment:s,situation})=>
               <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
-                {quantityCell(s.quantity,s.unit)}<td>{s.freight ? formatCode(s.freight) : blank}</td><td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
+                <td>{s.nf||blank}</td><td>{s.freight ? formatCode(s.freight) : blank}</td>{quantityCell(s.quantity,s.unit)}
+                <td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
                 {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
                   <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
                     const receipt = data.receipts.find(record=>record.shipment===s.id);
@@ -839,7 +840,7 @@ export default function Workspace() {
             {toolbar()}
           </div>
           <PaginatedTable key={paginationKey} label="recebidos" tableClassName="movement-table delivery-receipt-table received-materials-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
-            columns={['Entrega','Material','Fornecedor','Quantidade na nota fiscal','Número do frete','Situação','Ações']}
+            columns={['Entrega','Material','Fornecedor','Nota fiscal','Frete','Quantidade','Situação','Ações']}
             emptyLabel="Nenhum recebimento para os filtros selecionados"
             items={receiptRows} preserveOrder renderRow={row=>{
               const r = 'receipt' in row ? row.receipt : undefined;
@@ -850,8 +851,8 @@ export default function Workspace() {
               const orderKinds = 'shipment' in row ? [linkedOrderKind(row.shipment.entry)] :
                 [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
               return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
-                <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>{quantityCell(movement.quantity,movement.unit)}
-                <td>{movement.freight ? formatCode(movement.freight) : blank}</td>
+                <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>
+                <td>{movement.nf||blank}</td><td>{movement.freight ? formatCode(movement.freight) : blank}</td>{quantityCell(movement.quantity,movement.unit)}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
                 {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
                   {(!r || showUnavailable) && <>
