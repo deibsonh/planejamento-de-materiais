@@ -815,7 +815,7 @@ export default function Workspace() {
             columns={['Entrega','Material','Fornecedor','Nota fiscal','Frete','Quantidade','Situação','Ações']}
             items={deliveryRows} preserveOrder renderRow={({shipment:s,situation})=>
               <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
-                <td>{s.nf||blank}</td><td>{s.freight ? formatCode(s.freight) : blank}</td>{quantityCell(s.quantity,s.unit)}
+                <td>{formatCode(s.nf || blank)}</td><td>{formatCode(s.freight || blank)}</td>{quantityCell(s.quantity,s.unit)}
                 <td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
                 {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
                   <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
@@ -852,7 +852,8 @@ export default function Workspace() {
                 [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
               return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
                 <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>
-                <td>{movement.nf||blank}</td><td>{movement.freight ? formatCode(movement.freight) : blank}</td>{quantityCell(movement.quantity,movement.unit)}
+                <td>{formatCode(movement.nf || blank)}</td><td>{formatCode(movement.freight || blank)}</td>
+                {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
                 {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
                   {(!r || showUnavailable) && <>
