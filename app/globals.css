@@ -204,7 +204,8 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
   .delivery-receipt-table :is(th,td):is(:nth-child(5),:nth-child(6)){display:none}
 }
 @container movement (max-width:760px){
-  .planning-month-table :is(th,td):is(:nth-child(6),:nth-child(7)){display:none}
+  .planning-month-table :is(th,td):is(:nth-child(6),:nth-child(7)),
+  .delivery-receipt-table :is(th,td):nth-child(4){display:none}
 }
 @container movement (max-width:740px){
   .dashboard-deliveries-table.movement-table{--table-min-width:0px}
