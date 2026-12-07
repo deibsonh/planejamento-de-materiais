@@ -1,4 +1,5 @@
-import { currentPlanningDay, dateLabel, fmt, formatCode, monthLabel, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
+import { calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, holidaysForMonth, monthLabel, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
+import { holidayBadge } from './calendar-holidays';
 
 export const REPORTS = {
   mensal: {
@@ -12,6 +13,10 @@ export const REPORTS = {
   acompanhamento: {
     title: 'Acompanhamento da programação',
     description: 'Confira a situação, os recebimentos vinculados e o saldo de cada linha da programação'
+  },
+  pedidos: {
+    title: 'Pedidos entregues',
+    description: 'Veja os dados dos pedidos entregues como situação e quantidade'
   },
   zeramento: {
     title: 'Cargas separadas para o zeramento',
@@ -35,6 +40,28 @@ export type Report = {
   title: string;
   subtitle: string;
   materialPageBreaks?: Set<number>;
+  calendar?: DeliveryCalendar;
+};
+
+type DeliveryRow = {
+  date: string;
+  dayLabel: string;
+  supplier: string;
+  planned: number;
+  received: number;
+  deliveries: {date: string; timing: string}[];
+};
+type DeliveryMaterial = {
+  heading: string;
+  code: string;
+  orders: DeliveryRow[];
+  planned: number;
+  received: number;
+};
+type DeliveryCalendar = {
+  materials: DeliveryMaterial[];
+  holidays: {date: string; label: string; description: string}[];
+  materialsPerPage?: number;
 };
 
 const csvNumberFormatter = new Intl.NumberFormat('pt-BR', {
@@ -108,6 +135,82 @@ function trackingReport(data: PlanningData, month: string, entries: Entry[], qua
       return [dateLabel(entry.date), entry.material, material?.name ?? entry.material, entry.supplier, material?.unit ?? '',
         entry.quantity, actual, planningBalance(entry, actual), planningStatus(entry, actual, today)];
     })
+  };
+}
+
+function orderProgressReport(data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
+  const catalog = new Map((group?.materials ?? data.materials).map(material => [material.id, material]));
+  const days = new Map(calendarDays(month).map(day => [day.iso, day.label]));
+  const receiptsByEntry = new Map<string, {quantity: number; dates: Set<string>}>();
+  for (const receipt of data.receipts) {
+    for (const allocation of receipt.allocations) {
+      const summary = receiptsByEntry.get(allocation.entry) ?? {quantity: 0, dates: new Set<string>()};
+      summary.quantity += allocation.quantity;
+      summary.dates.add(receipt.date);
+      receiptsByEntry.set(allocation.entry, summary);
+    }
+  }
+  const byMaterial = new Map<string, DeliveryMaterial>();
+  const entries = data.entries.filter(entry => days.has(entry.date) && !entry.canceled &&
+    (!group || catalog.has(entry.material))).sort(orderRecords);
+  for (const entry of entries) {
+    const receipt = receiptsByEntry.get(entry.id);
+    if (!receipt) continue;
+    const received = round(receipt.quantity);
+    if (!entry.closed && received < entry.quantity) continue;
+    const material = catalog.get(entry.material);
+    const name = material?.name ?? formatCode(entry.material);
+    const code = formatCode(entry.material);
+    const heading = material?.unit ? `${name} ${material.unit.replaceAll('³', '3')}` : name;
+    const section = byMaterial.get(entry.material) ?? {heading, code, orders: [], planned: 0, received: 0};
+    section.orders.push({
+      date: dateLabel(entry.date),
+      dayLabel: `${entry.date.slice(8)}  ${days.get(entry.date) ?? ''}`,
+      supplier: entry.supplier,
+      planned: entry.quantity,
+      received,
+      deliveries: [...receipt.dates].sort().map(date => ({
+        date: dateLabel(date),
+        timing: date < entry.date ? 'Adiantado' : date > entry.date ? 'Atrasado' : 'Em dia'
+      }))
+    });
+    section.planned += entry.quantity;
+    section.received += received;
+    byMaterial.set(entry.material, section);
+  }
+
+  const materials = group
+    ? group.materials.flatMap(material => byMaterial.get(material.id) ?? [])
+    : [...byMaterial.values()].sort((a, b) => a.heading.localeCompare(b.heading, 'pt-BR') || a.code.localeCompare(b.code));
+  const holidayNames = new Map<string, Set<string>>();
+  for (const holiday of data.holidays) {
+    if (!holiday.active || !holiday.description.trim()) continue;
+    const date = holiday.annual ? `${month.slice(0, 4)}-${holiday.date}` : holiday.date;
+    const names = holidayNames.get(date) ?? new Set<string>();
+    names.add(holiday.description.trim());
+    holidayNames.set(date, names);
+  }
+  const holidays = holidaysForMonth(data, month).map(date => ({
+    date: dateLabel(date), label: holidayBadge(date, days.get(date) ?? ''), description: [...(holidayNames.get(date) ?? [])].join(' · ')
+  }));
+
+  return {
+    title: REPORTS.pedidos.title,
+    subtitle: [monthLabel(month), group?.groupName].filter(Boolean).join(' · '),
+    columns: [
+      {label: 'Data programada'}, {label: 'Material'}, {label: 'Código'}, {label: 'Fornecedor'}, {label: 'Programado', numeric: true},
+      {label: 'Situação'}, {label: 'Data da entrega'}, {label: 'Recebido', numeric: true}, {label: 'Diferença', numeric: true}
+    ],
+    rows: materials.flatMap(material => [
+      ...material.orders.map(order => [
+        order.date, material.heading, material.code, order.supplier, order.planned,
+        order.deliveries.map(delivery => delivery.timing).join('\n'),
+        order.deliveries.map(delivery => delivery.date).join('\n'),
+        order.received, round(order.received - order.planned)
+      ]),
+      ['Total', material.heading, material.code, '', round(material.planned), '', '', round(material.received), round(material.received - material.planned)]
+    ]),
+    calendar: {materials, holidays, materialsPerPage: group?.materialsPerPage}
   };
 }
 
@@ -200,6 +303,7 @@ function buildPlanningReport(type: 'materiais' | 'acompanhamento', data: Plannin
 }
 
 export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
+  if (type === 'pedidos') return orderProgressReport(data, month, group);
   const materialIds = group && new Set(group.materials.map(material => material.id));
   const report = type === 'zeramento' ? zeroingReport(data, month, materialIds) : buildPlanningReport(type, data, month, materialIds);
   if (group) {
@@ -224,6 +328,11 @@ export function createReportCsv(report: Report) {
     report.columns.map(column => column.label.toLocaleUpperCase('pt-BR')),
     ...report.rows
   ];
+  if (report.calendar?.holidays.length) {
+    records.push(['', ...padding], ['FERIADOS', ...padding], ...report.calendar.holidays.map(holiday =>
+      [holiday.date, holiday.description, ...padding.slice(1)]
+    ));
+  }
   return serializeReportCsv(records);
 }
 

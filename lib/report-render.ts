@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
-import { fmt } from './model';
+import { drawHolidayBand, holidayBandHeight } from './calendar-holidays';
+import { fmt, round } from './model';
 import type { Report } from './reports';
 
 const pageWidth = 841.89;
@@ -29,7 +30,7 @@ const statusColors = new Map([
 
 type TextStyle = { size: number; color: string; bold?: boolean; align?: 'left' | 'center' | 'right' };
 type Painter = {
-  rect: (x: number, y: number, width: number, height: number, fill: string) => void;
+  rect: (x: number, y: number, width: number, height: number, fill: string, radius?: number) => void;
   text: (value: string, x: number, y: number, style: TextStyle) => void;
 };
 type TableRow = {cells: string[][]; lineCount: number; stripe: boolean; bold: boolean; gapBefore?: number};
@@ -151,10 +152,165 @@ function reportLayout(report: Report, doc: jsPDF) {
   const subtitleY = 18 * pointsPerMm + (title.length - 1) * titleLineHeight;
   const headerTop = subtitleY + (subtitle.length - 1) * lineHeight + 3 * pointsPerMm;
 
+  if (report.calendar) {
+    const calendar = layoutDeliveryCalendar(report.calendar, doc, headerTop);
+    return {title, subtitle, subtitleY, ...calendar};
+  }
   const table = tableLayout(report, doc);
   const {pages, bottom} = paginateTable(table, headerTop, report.materialPageBreaks);
   const height = pages.length > 1 ? pageHeight : Math.ceil(bottom + margin);
-  return {title, subtitle, subtitleY, table, headerTop, pages, height};
+  const drawBody = (painter: Painter, pageIndex: number) => drawTable(painter, table, pages[pageIndex], headerTop);
+  return {title, subtitle, subtitleY, height, pageCount: pages.length, drawBody};
+}
+
+function layoutDeliveryCalendar(calendar: NonNullable<Report['calendar']>, doc: jsPDF, top: number) {
+  const widths = [0.2, 0.27, 0.26, 0.27].map(fraction => tableWidth * fraction);
+  const columnStarts = [margin, ...widths.slice(0, -1).map((_, index) => margin + widths.slice(0, index + 1).reduce((sum, width) => sum + width, 0))];
+  const primary = {...cellStyle, bold: true};
+  const secondary = {...subtitleStyle, size: 8};
+  const materialHeader = {...primary, color: colors.white, align: 'center'} as const;
+  const situationColumn = 2;
+  const deliveryGap = 16;
+  const deliveryWidth = widths[situationColumn] - 2 * cellPadding;
+  setFont(doc, primary);
+  const timingWidth = Math.max(...['Adiantado', 'Em dia', 'Atrasado'].map(label => doc.getTextWidth(label)));
+  setFont(doc, secondary);
+  const deliveryBlockWidth = Math.max(timingWidth, doc.getTextWidth('00/00/0000'));
+  const deliveriesPerLine = Math.max(1, Math.floor((deliveryWidth + deliveryGap) / (deliveryBlockWidth + deliveryGap)));
+  const deliverySlotWidth = (deliveryWidth + deliveryGap) / deliveriesPerLine;
+  const pages: ((painter: Painter) => void)[][] = [[]];
+  const gap = 9;
+  let y = top;
+  let materialsOnPage = 0;
+
+  function wrap(value: string, width: number, style: TextStyle): string[] {
+    if (!value) return [];
+    setFont(doc, style);
+    return doc.splitTextToSize(printable(value), width - 2 * cellPadding);
+  }
+
+  function nextPage() {
+    pages.push([]);
+    y = top;
+    materialsOnPage = 0;
+  }
+
+  function place(height: number, draw: (painter: Painter, y: number) => void) {
+    const position = y;
+    pages[pages.length - 1].push(painter => draw(painter, position));
+    y += height;
+  }
+
+  function deliveryRow(values: [string, string][][], fill: string) {
+    const cells = values.map((pairs, index) => {
+      const isSituation = index === situationColumn;
+      const perLine = isSituation ? deliveriesPerLine : 1;
+      const slot = isSituation ? deliverySlotWidth : widths[index];
+      const textWidth = isSituation ? slot - deliveryGap + 2 * cellPadding : slot;
+      const lines = [];
+      for (let start = 0; start < pairs.length; start += perLine) {
+        const blocks = pairs.slice(start, start + perLine).map(([first, second]) => {
+          const primaryLines = wrap(first, textWidth, primary);
+          const secondaryLines = wrap(second, textWidth, secondary);
+          return {primaryLines, secondaryLines, height: primaryLines.length * 12 + secondaryLines.length * 10};
+        });
+        lines.push({blocks, height: Math.max(...blocks.map(block => block.height))});
+      }
+      return {lines, slot, height: lines.reduce((sum, line) => sum + line.height, 0)};
+    });
+    const height = Math.max(...cells.map(cell => cell.height)) + 8;
+    return {height, draw(painter: Painter, position: number) {
+      painter.rect(margin, position, tableWidth, height, fill);
+      cells.forEach(({lines, slot, height: textHeight}, index) => {
+        let textTop = position + (height - textHeight) / 2;
+        for (const {blocks, height: lineHeight} of lines) {
+          blocks.forEach(({primaryLines, secondaryLines}, blockIndex) => {
+            const x = columnStarts[index] + cellPadding + blockIndex * slot;
+            primaryLines.forEach((line, lineIndex) => painter.text(line, x, textTop + 9 + lineIndex * 12, primary));
+            secondaryLines.forEach((line, lineIndex) => painter.text(line, x,
+              textTop + 7 + primaryLines.length * 12 + lineIndex * 10, secondary));
+          });
+          textTop += lineHeight;
+        }
+        painter.rect(columnStarts[index], position, 0.5, height, colors.line);
+      });
+      painter.rect(margin + tableWidth - 0.5, position, 0.5, height, colors.line);
+      painter.rect(margin, position + height - 0.5, tableWidth, 0.5, colors.line);
+    }};
+  }
+
+  function difference(planned: number, received: number) {
+    const delta = round(received - planned);
+    return delta === 0 ? 'Sem diferença' : `${fmt(Math.abs(delta))} ${delta > 0 ? 'excedente' : 'faltante'}`;
+  }
+
+  for (const material of calendar.materials) {
+    const heading = wrap(`${material.heading.toLocaleUpperCase('pt-BR')} - ${material.code}`, tableWidth, materialHeader);
+    const bandHeight = 12 + heading.length * 12;
+    const headingsHeight = bandHeight + 22;
+    const total = deliveryRow([
+      [['Total', '']], [[fmt(round(material.planned)), '']], [],
+      [[fmt(round(material.received)), difference(material.planned, material.received)]]
+    ], '#e6e8eb');
+    const deliveriesPerRow = 10 * deliveriesPerLine;
+    const detail = material.orders.flatMap((order, index) => {
+      const rows = [];
+      for (let start = 0; start < order.deliveries.length; start += deliveriesPerRow) {
+        const deliveries = order.deliveries.slice(start, start + deliveriesPerRow);
+        rows.push(deliveryRow([
+          [[order.dayLabel, '']],
+          start === 0 ? [[fmt(order.planned), order.supplier]] : [],
+          deliveries.map(delivery => [delivery.timing, delivery.date]),
+          start === 0 ? [[fmt(order.received), difference(order.planned, order.received)]] : []
+        ], index % 2 ? colors.stripe : colors.white));
+      }
+      return rows;
+    });
+
+    function startMaterial() {
+      place(headingsHeight, (painter, position) => {
+        painter.rect(margin, position, tableWidth, headingsHeight, colors.header);
+        const center = margin + tableWidth / 2;
+        heading.forEach((line, index) => painter.text(line, center, position + 15 + index * 12, materialHeader));
+        painter.rect(margin, position + bandHeight, tableWidth, 0.5, colors.headerLine);
+        ['DATA', 'PROGRAMADO', 'SITUAÇÃO', 'RECEBIDO'].forEach((label, index) => {
+          painter.text(label, columnStarts[index] + widths[index] / 2, position + bandHeight + 14, materialHeader);
+          if (index > 0) painter.rect(columnStarts[index], position + bandHeight, 0.5, 22, colors.headerLine);
+        });
+      });
+      materialsOnPage += 1;
+    }
+
+    const firstHeight = headingsHeight + detail[0].height + (detail.length === 1 ? total.height : 0);
+    if (materialsOnPage && (y + gap + firstHeight > pageBottom || materialsOnPage >= (calendar.materialsPerPage ?? Infinity))) nextPage();
+    if (materialsOnPage) y += gap;
+    startMaterial();
+    detail.forEach((row, index) => {
+      if (y + row.height + (index === detail.length - 1 ? total.height : 0) > pageBottom) {
+        nextPage();
+        startMaterial();
+      }
+      place(row.height, row.draw);
+    });
+    place(total.height, total.draw);
+  }
+
+  if (!calendar.materials.length) place(25, (painter, position) => {
+    painter.text('Nenhum pedido concluído no mês selecionado', margin, position + 14, subtitleStyle);
+  });
+
+  if (calendar.holidays.length) {
+    const labels = calendar.holidays.map(holiday => holiday.label);
+    const height = holidayBandHeight(labels.length) * pointsPerMm;
+    if (y + gap + height > pageBottom) nextPage();
+    if (y > top) y += gap;
+    place(height, (painter, position) => drawHolidayBand(painter, labels, margin, position, tableWidth, pointsPerMm,
+      {heading: primary.size, badge: primary.size}));
+  }
+
+  const height = pages.length > 1 ? pageHeight : Math.ceil(y + margin);
+  const drawBody = (painter: Painter, pageIndex: number) => pages[pageIndex].forEach(draw => draw(painter));
+  return {height, pageCount: pages.length, drawBody};
 }
 
 function drawTable(painter: Painter, table: TableLayout, rows: TableRow[], headerTop: number) {
@@ -224,10 +380,10 @@ function drawPage(painter: Painter, layout: ReturnType<typeof reportLayout>, pag
   layout.subtitle.forEach((line, index) =>
     painter.text(line, margin, layout.subtitleY + index * lineHeight, subtitleStyle)
   );
-  drawTable(painter, layout.table, layout.pages[pageIndex], layout.headerTop);
+  layout.drawBody(painter, pageIndex);
 
-  if (layout.pages.length > 1) {
-    painter.text(`Página ${pageIndex + 1} de ${layout.pages.length}`, pageWidth - margin, layout.height - margin,
+  if (layout.pageCount > 1) {
+    painter.text(`Página ${pageIndex + 1} de ${layout.pageCount}`, pageWidth - margin, layout.height - margin,
       {...subtitleStyle, align: 'right'});
   }
 }
@@ -241,16 +397,20 @@ export function createReportPdf(report: Report): ArrayBuffer {
   const layout = reportLayout(report, doc);
   doc.setProperties({title: report.title});
   const painter: Painter = {
-    rect: (x, y, width, height, fill) => { doc.setFillColor(fill).rect(x, y, width, height, 'F'); },
+    rect(x, y, width, height, fill, radius = 0) {
+      doc.setFillColor(fill);
+      if (radius) doc.roundedRect(x, y, width, height, radius, radius, 'F');
+      else doc.rect(x, y, width, height, 'F');
+    },
     text: (value, x, y, style) => {
       setFont(doc, style);
       doc.setTextColor(style.color).text(value, x, y, {align: style.align});
     }
   };
-  layout.pages.forEach((_, pageIndex) => {
+  for (let pageIndex = 0; pageIndex < layout.pageCount; pageIndex++) {
     if (pageIndex) doc.addPage();
     drawPage(painter, layout, pageIndex);
-  });
+  }
   return doc.output('arraybuffer');
 }
 
@@ -260,9 +420,9 @@ export function xmlText(value: string) {
 
 export async function createReportPng(report: Report): Promise<ArrayBuffer> {
   const layout = reportLayout(report, reportDocument());
-  const across = Math.ceil(Math.sqrt(layout.pages.length / 3));
+  const across = Math.ceil(Math.sqrt(layout.pageCount / 3));
   const width = across * pageWidth;
-  const height = Math.ceil(layout.pages.length / across) * layout.height;
+  const height = Math.ceil(layout.pageCount / across) * layout.height;
   const scale = Math.min(2, 16000 / width, 16000 / height, Math.sqrt(64_000_000 / (width * height)));
   const parts = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(width * scale)}" height="${Math.ceil(height * scale)}" viewBox="0 0 ${width} ${height}">`,
@@ -270,17 +430,19 @@ export async function createReportPng(report: Report): Promise<ArrayBuffer> {
     '<g font-family="Arial, Liberation Sans, sans-serif" xml:space="preserve">'
   ];
   const painter: Painter = {
-    rect: (x, y, w, h, fill) => { parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`); },
+    rect(x, y, w, h, fill, radius = 0) {
+      parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" rx="${radius}"/>`);
+    },
     text: (value, x, y, style) => {
       const anchor = style.align === 'center' ? 'middle' : style.align === 'right' ? 'end' : 'start';
       parts.push(`<text x="${x}" y="${y}" fill="${style.color}" font-size="${style.size}" font-weight="${style.bold ? 700 : 400}" text-anchor="${anchor}">${xmlText(value)}</text>`);
     }
   };
-  layout.pages.forEach((_, pageIndex) => {
+  for (let pageIndex = 0; pageIndex < layout.pageCount; pageIndex++) {
     parts.push(`<g transform="translate(${pageIndex % across * pageWidth} ${Math.floor(pageIndex / across) * layout.height})">`);
     drawPage(painter, layout, pageIndex);
     parts.push('</g>');
-  });
+  }
   parts.push('</g></svg>');
   const png = await sharp(Buffer.from(parts.join(''))).png().toBuffer();
   return Uint8Array.from(png).buffer;

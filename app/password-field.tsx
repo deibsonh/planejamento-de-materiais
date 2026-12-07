@@ -3,6 +3,8 @@
 import { useId, useState, type ComponentPropsWithoutRef } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 
+export const passwordRulesText = 'A senha deve conter de 8 a 50 caracteres contendo número, letra minúscula e maiúscula';
+
 type Props = Omit<ComponentPropsWithoutRef<'input'>, 'id' | 'type'> & {
   label: string;
   wide?: boolean;
@@ -31,6 +33,6 @@ export function PasswordField({ label, wide, showRules, ...inputProps }: Props) 
         <Icon size={17} aria-hidden="true"/>
       </button>
     </div>
-    {showRules && <p className="password-rules" id={rulesId}>A senha deve conter de 8 a 50 caracteres contendo número, letra minúscula e maiúscula</p>}
+    {showRules && <p className="password-rules" id={rulesId}>{passwordRulesText}</p>}
   </div>;
 }
