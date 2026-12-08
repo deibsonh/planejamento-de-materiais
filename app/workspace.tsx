@@ -40,6 +40,7 @@ const planningMenu = [
   {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
 const administrationMenu: {section:Tab;label?:string;icon:LucideIcon}[] = [
+  {section:'Acompanhamento',icon:ListFilter},
   {section:'Cadastros',icon:Settings2},{section:'Notificações',icon:Bell},
   {section:'Perfis',icon:Users},{section:'Histórico',icon:History}
 ];
@@ -47,7 +48,7 @@ type AccessProfile = Pick<Profile,'role'>;
 function canViewTab(tab:Tab,{profile,canManageProfiles}:{profile:AccessProfile|null;canManageProfiles:boolean}) {
   if (!profile) return false;
   if (tab==='Perfis' || tab==='Histórico') return canManageProfiles;
-  if (tab==='Cadastros' || tab==='Notificações') return hasAdministrationAccess(profile);
+  if (tab==='Acompanhamento' || tab==='Cadastros' || tab==='Notificações') return hasAdministrationAccess(profile);
   if (tab==='Caixa de entrada') return profile.role!=='developer';
   return true;
 }
@@ -106,6 +107,7 @@ const panelDescriptions: Partial<Record<Tab,string>> = {
   'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha',
   'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras',
   'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação',
+  'Acompanhamento':'Consulte e gerencie programações, entregas e recebimentos',
   'Relatórios':'Consulte e exporte os dados do mês selecionado',
   'Cadastros':'Gerencie materiais, fornecedores e o calendário de produção',
   'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
@@ -350,6 +352,8 @@ function AppName() {
   return <>Planejamento<br/> de Materiais</>;
 }
 
+const trackingViews = ['Programação','Entregas','Recebidos'] as const;
+
 export default function Workspace() {
   const router = useRouter();
   const pathname = usePathname();
@@ -359,6 +363,8 @@ export default function Workspace() {
   const catalogPage = requestedTab==='Cadastros' ? getCatalogPage(subpage) ?? catalogPages[0] : undefined;
   const restricted = Boolean(state?.data && !canViewTab(requestedTab,state));
   const tab = restricted ? 'Dashboard' : requestedTab;
+  const [trackingView,setTrackingView] = useState<(typeof trackingViews)[number]>('Programação');
+  const movementView = tab==='Acompanhamento' ? trackingView : tab;
   const [failure,setFailure] = useState('');
   const [month,setMonth] = useState(demoMonth);
   const [reportGroupId,setReportGroupId] = useState('');
@@ -366,7 +372,7 @@ export default function Workspace() {
   const [today,setToday] = useState(currentPlanningDay);
   const [movementSearch,setMovementSearch] = useState('');
   const [planningPageSize,setPlanningPageSize] = useState(10);
-  const [statusFilter,setStatusFilter] = useState(()=>defaultStatusFilter(tab));
+  const [statusFilter,setStatusFilter] = useState(()=>defaultStatusFilter(movementView));
   const [historyFilters,setHistoryFilters] = useState(emptyHistoryFilters);
   const [operation,setOperation] = useState<Operation|null>(null);
   const [toast,setToast] = useState<ToastMessage|null>(null);
@@ -377,10 +383,10 @@ export default function Workspace() {
   const recoveryDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     setMovementSearch('');
-    setStatusFilter(defaultStatusFilter(tab));
+    setStatusFilter(defaultStatusFilter(movementView));
     setOperation(null);
     setMobile(false);
-  },[tab,catalogPage]);
+  },[tab,movementView,catalogPage]);
   useEffect(()=>{if (restricted) router.replace(workspacePath(tab));},[restricted,router,tab]);
   async function reload() {
     const response = await fetch('/api/data',{cache:'no-store'});
@@ -594,7 +600,7 @@ export default function Workspace() {
     {label:'Entregas finalizadas',value:receipts.length,description:'Registros de recebimento no mês',icon:PackageCheck}
   ];
   const overview = tab==='Dashboard';
-  const planning = tab==='Programação';
+  const planning = movementView==='Programação';
   const entriesWithReceipts = new Set(planning || (overview && showUnavailable)
     ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
     : []);
@@ -619,15 +625,15 @@ export default function Workspace() {
     Number(a.annual)-Number(b.annual) || b.date.localeCompare(a.date)
   );
   const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
-  const entriesById = new Map(tab==='Entregas' || tab==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
+  const entriesById = new Map(movementView==='Entregas' || movementView==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
   const linkedOrderKind = (entryId:string) => getOrderType(entriesById.get(entryId));
-  const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
+  const deliveryRows = movementView==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
     shipment, situation:shipmentSituation(shipment)
   })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
-  const shipmentOrder = new Map(tab==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
+  const shipmentOrder = new Map(movementView==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
     index, registeredAt:shipment.registeredAt
   }]) : []);
-  const receiptRows = tab==='Recebidos' ? [
+  const receiptRows = movementView==='Recebidos' ? [
     ...shipments.filter(shipment=>!linkedShipments.has(shipment.id)).map(shipment=>({
       shipment, date:shipment.date, situation:shipmentSituation(shipment), order:shipmentOrder.get(shipment.id)!
     })),
@@ -677,8 +683,7 @@ export default function Workspace() {
           {quantityCell(balance,material?.unit)}
           <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          <RowActions label="Ações da programação">
-            <button type="button" onClick={()=>setOperation({kind:'records',record:'Programação',author:e.author})}>Ver registros</button>
+          {showUnavailable || canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || canDeleteEntry || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
             <ItemAction available={showUnavailable ? entriesWithReceipts.has(e.id) : canViewDetails} showUnavailable={showUnavailable}
               reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</ItemAction>
             <ItemAction available={invoiced} showUnavailable={showUnavailable}
@@ -695,7 +700,7 @@ export default function Workspace() {
               reason="O cancelamento exige uma programação em aberto e sem vínculos" onClick={()=>setOperation({kind:'cancel',id:e.id})}>Cancelar programação</ItemAction>
             <ItemAction available={canDeleteEntry} showUnavailable={showUnavailable} danger
               reason="A programação possui entregas ou recebimentos vinculados" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
-          </RowActions>
+          </RowActions> : <td/>}
         </tr>;
     };
     if (planning) return <PaginatedTable key={paginationKey}
@@ -759,7 +764,7 @@ export default function Workspace() {
               </Link>)}
             </nav>
           </> : <div className="heading-actions">
-            {visiblePlanningMenu.some(item=>item.label===tab) && <div className={tab==='Relatórios'?'month-control report-month-control':'month-control'}>
+            {(tab==='Acompanhamento' || visiblePlanningMenu.some(item=>item.label===tab)) && <div className={tab==='Relatórios'?'month-control report-month-control':'month-control'}>
               <button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button>
               <label>
                 <CalendarDays size={16}/>
@@ -770,8 +775,8 @@ export default function Workspace() {
               <button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button>
             </div>}
             {scheduledView && canPlan && <button className="button primary" onClick={()=>setOperation({kind:'entryMonth'})}><Plus size={17}/> Nova programação</button>}
-            {tab==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
-            {tab==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
+            {movementView==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
+            {movementView==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
             {tab==='Notificações' && canSendNotifications && <DeleteIssuedNotifications key={profile.email} onDeleted={count=>{
               void notifications.refresh();
               setToast({type:'success',title:count===0?'Nenhuma notificação no período':'Exclusão concluída',
@@ -781,6 +786,10 @@ export default function Workspace() {
             {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>}
         </div>
+        {tab==='Acompanhamento' && <div className="tracking-views" role="group" aria-label="Registros de acompanhamento">
+          {trackingViews.map(view=><button key={view} type="button" className="button"
+            aria-pressed={trackingView===view} onClick={()=>setTrackingView(view)}>{workspaceTabLabel(view)}</button>)}
+        </div>}
         {tab==='Notificações' && canSendNotifications && <NotificationComposer key={profile.email}
           onError={description=>setToast({type:'error',title:'Confira os dados da notificação',description})}
           onSent={recipientCount=>setToast({type:'success',title:'Notificação enviada',description:recipientCount===1
@@ -804,7 +813,7 @@ export default function Workspace() {
           {planningTable()}
           {!planning&&<div className="panel-footer"><span>{ordered.length} {ordered.length===1?'registro':'registros'}</span><button className="text-button" onClick={()=>{setMonth(today.slice(0,7));go('Programação');}}>Ver todas as programações <ArrowRight size={15}/></button></div>}
         </section>}
-        {tab==='Entregas'&& <section className="panel movement-panel">
+        {movementView==='Entregas'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Entregas registradas</h2>
@@ -818,8 +827,7 @@ export default function Workspace() {
               <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
                 <td>{formatCode(s.nf || blank)}</td><td>{formatCode(s.freight || blank)}</td>{quantityCell(s.quantity,s.unit)}
                 <td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
-                <RowActions label="Ações da entrega">
-                  <button type="button" onClick={()=>setOperation({kind:'records',record:'Entrega',author:s.author})}>Ver registros</button>
+                {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
                   <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
                     const receipt = data.receipts.find(record=>record.shipment===s.id);
                     if (receipt) setOperation({kind:'receiptDetails',id:receipt.id});
@@ -828,12 +836,12 @@ export default function Workspace() {
                     reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:s.entry})}>Ver faturamento</ItemAction>
                   <ItemAction available={situation==='Aguardando' && canDeliver} showUnavailable={showUnavailable}
                     reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</ItemAction>
-                  <ItemAction available={situation!=='Aprovado' && canDeliver && (showUnavailable || situation==='Aguardando' || allowed(profile,s))} showUnavailable={showUnavailable} danger
+                  <ItemAction available={situation!=='Aprovado' && canDeliver} showUnavailable={showUnavailable} danger
                     reason="A entrega possui recebimento aprovado" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</ItemAction>
-                </RowActions>
+                </RowActions> : <td/>}
               </tr>}/>
         </section>}
-        {tab==='Recebidos'&& <section className="panel movement-panel">
+        {movementView==='Recebidos'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Materiais recebidos</h2>
@@ -857,9 +865,8 @@ export default function Workspace() {
                 <td>{formatCode(movement.nf || blank)}</td><td>{formatCode(movement.freight || blank)}</td>
                 {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-                <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
-                  <button type="button" onClick={()=>setOperation({kind:'records',record:r ? 'Recebimento' : 'Entrega',author:movement.author})}>Ver registros</button>
-                  {(r || canReceive) && (!r || showUnavailable) && <>
+                {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
+                  {(!r || showUnavailable) && <>
                     <ItemAction available={awaiting} showUnavailable={showUnavailable}
                       reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'receipt',shipmentId:movement.id})}>Aprovar entrega</ItemAction>
                     <ItemAction available={awaiting} showUnavailable={showUnavailable}
@@ -867,7 +874,7 @@ export default function Workspace() {
                     <ItemAction available={rejected} showUnavailable={showUnavailable}
                       reason="A entrega precisa estar reprovada" onClick={()=>setOperation({kind:'undoShipmentRejection',id:movement.id})}>Desfazer reprovação</ItemAction>
                   </>}
-                  <ItemAction available={canViewReceipt} showUnavailable={showUnavailable && canReceive}
+                  <ItemAction available={canViewReceipt} showUnavailable={showUnavailable}
                     reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'receiptDetails',id:r?.id})}>Ver detalhes</ItemAction>
                   {canReceive && <>
                     <ItemAction available={Boolean(r)} showUnavailable={showUnavailable}
@@ -876,7 +883,7 @@ export default function Workspace() {
                     <ItemAction available={Boolean(r)} showUnavailable={showUnavailable} danger
                       reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r?.id})}>Excluir recebido</ItemAction>
                   </>}
-                </RowActions>
+                </RowActions> : <td/>}
               </tr>;
             }}/>
         </section>}

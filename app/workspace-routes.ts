@@ -4,6 +4,7 @@ export const workspacePages = {
   entregas:'Entregas',
   recebidos:'Recebidos',
   relatorios:'Relatórios',
+  acompanhamento:'Acompanhamento',
   cadastros:'Cadastros',
   perfis:'Perfis',
   historico:'Histórico',
