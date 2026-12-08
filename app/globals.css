@@ -306,8 +306,6 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
   .tools.report-group-filter{max-width:260px}
 }
 .report-downloads{display:flex;gap:8px}
-.tracking-views{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
-.tracking-views .button[aria-pressed=true]{border-color:currentColor;color:var(--accent-text)}
 .page-heading:has(>.catalog-navigation){
   display:grid;grid-template-areas:"title" "description" "navigation";justify-content:stretch;gap:7px;margin-bottom:16px
 }

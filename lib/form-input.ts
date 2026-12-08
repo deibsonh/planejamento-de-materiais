@@ -18,6 +18,14 @@ const password = (message:string) => z.string({error:message}).min(1,message);
 const date = (message:string) => z.iso.date({error:message});
 const quantity = (message:string) => z.number({error:message}).positive(message).max(1e10,message);
 const optionalText = (max:number,message:string) => z.string().max(max,message).optional();
+const movementNumber = (label:string) => {
+  const message = `Informe ${label} com até 180 dígitos, usando somente números inteiros`;
+  return z.string({error:message}).trim().regex(/^\d{0,180}$/,message).optional();
+};
+export const movementNumberInputs = {
+  nf:movementNumber('uma nota fiscal'),
+  freight:movementNumber('um número de frete')
+};
 const unit = required('Selecione a unidade');
 const scope = z.object({
   supplier:required('Selecione um fornecedor'),
@@ -31,8 +39,7 @@ const movement = materialFirstScope.extend({
   quantity:quantity('Informe uma quantidade válida na nota fiscal'),
   unit,
   date:date('Informe uma data de entrega válida'),
-  nf:optionalText(180,'Informe uma nota fiscal com até 180 caracteres'),
-  freight:optionalText(180,'Informe um número de frete com até 180 caracteres')
+  ...movementNumberInputs
 });
 const materialType = z.enum(MATERIAL_TYPES,{error:'Selecione o tipo de material'});
 const materialsPerPageMessage = `Informe de 1 a ${MAX_MATERIALS_PER_PAGE} materiais por página`;

@@ -40,7 +40,6 @@ const planningMenu = [
   {label:'Recebidos',icon:PackageCheck},{label:'Relatórios',icon:FileText}
 ] as const;
 const administrationMenu: {section:Tab;label?:string;icon:LucideIcon}[] = [
-  {section:'Acompanhamento',icon:ListFilter},
   {section:'Cadastros',icon:Settings2},{section:'Notificações',icon:Bell},
   {section:'Perfis',icon:Users},{section:'Histórico',icon:History}
 ];
@@ -48,7 +47,7 @@ type AccessProfile = Pick<Profile,'role'>;
 function canViewTab(tab:Tab,{profile,canManageProfiles}:{profile:AccessProfile|null;canManageProfiles:boolean}) {
   if (!profile) return false;
   if (tab==='Perfis' || tab==='Histórico') return canManageProfiles;
-  if (tab==='Acompanhamento' || tab==='Cadastros' || tab==='Notificações') return hasAdministrationAccess(profile);
+  if (tab==='Cadastros' || tab==='Notificações') return hasAdministrationAccess(profile);
   if (tab==='Caixa de entrada') return profile.role!=='developer';
   return true;
 }
@@ -107,7 +106,6 @@ const panelDescriptions: Partial<Record<Tab,string>> = {
   'Programação':'Planeje as entregas do mês e acompanhe o saldo de cada linha',
   'Entregas':'Acompanhe as entregas registradas por fornecedores e transportadoras',
   'Recebidos':'Consulte as entradas de materiais e as baixas realizadas na programação',
-  'Acompanhamento':'Consulte e gerencie programações, entregas e recebimentos',
   'Relatórios':'Consulte e exporte os dados do mês selecionado',
   'Cadastros':'Gerencie materiais, fornecedores e o calendário de produção',
   'Perfis':'Gerencie os tipos de acesso e as permissões dos perfis cadastrados',
@@ -352,8 +350,6 @@ function AppName() {
   return <>Planejamento<br/> de Materiais</>;
 }
 
-const trackingViews = ['Programação','Entregas','Recebidos'] as const;
-
 export default function Workspace() {
   const router = useRouter();
   const pathname = usePathname();
@@ -363,8 +359,6 @@ export default function Workspace() {
   const catalogPage = requestedTab==='Cadastros' ? getCatalogPage(subpage) ?? catalogPages[0] : undefined;
   const restricted = Boolean(state?.data && !canViewTab(requestedTab,state));
   const tab = restricted ? 'Dashboard' : requestedTab;
-  const [trackingView,setTrackingView] = useState<(typeof trackingViews)[number]>('Programação');
-  const movementView = tab==='Acompanhamento' ? trackingView : tab;
   const [failure,setFailure] = useState('');
   const [month,setMonth] = useState(demoMonth);
   const [reportGroupId,setReportGroupId] = useState('');
@@ -372,7 +366,7 @@ export default function Workspace() {
   const [today,setToday] = useState(currentPlanningDay);
   const [movementSearch,setMovementSearch] = useState('');
   const [planningPageSize,setPlanningPageSize] = useState(10);
-  const [statusFilter,setStatusFilter] = useState(()=>defaultStatusFilter(movementView));
+  const [statusFilter,setStatusFilter] = useState(()=>defaultStatusFilter(tab));
   const [historyFilters,setHistoryFilters] = useState(emptyHistoryFilters);
   const [operation,setOperation] = useState<Operation|null>(null);
   const [toast,setToast] = useState<ToastMessage|null>(null);
@@ -383,10 +377,10 @@ export default function Workspace() {
   const recoveryDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     setMovementSearch('');
-    setStatusFilter(defaultStatusFilter(movementView));
+    setStatusFilter(defaultStatusFilter(tab));
     setOperation(null);
     setMobile(false);
-  },[tab,movementView,catalogPage]);
+  },[tab,catalogPage]);
   useEffect(()=>{if (restricted) router.replace(workspacePath(tab));},[restricted,router,tab]);
   async function reload() {
     const response = await fetch('/api/data',{cache:'no-store'});
@@ -600,7 +594,7 @@ export default function Workspace() {
     {label:'Entregas finalizadas',value:receipts.length,description:'Registros de recebimento no mês',icon:PackageCheck}
   ];
   const overview = tab==='Dashboard';
-  const planning = movementView==='Programação';
+  const planning = tab==='Programação';
   const entriesWithReceipts = new Set(planning || (overview && showUnavailable)
     ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
     : []);
@@ -625,15 +619,15 @@ export default function Workspace() {
     Number(a.annual)-Number(b.annual) || b.date.localeCompare(a.date)
   );
   const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
-  const entriesById = new Map(movementView==='Entregas' || movementView==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
+  const entriesById = new Map(tab==='Entregas' || tab==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
   const linkedOrderKind = (entryId:string) => getOrderType(entriesById.get(entryId));
-  const deliveryRows = movementView==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
+  const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
     shipment, situation:shipmentSituation(shipment)
   })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
-  const shipmentOrder = new Map(movementView==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
+  const shipmentOrder = new Map(tab==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
     index, registeredAt:shipment.registeredAt
   }]) : []);
-  const receiptRows = movementView==='Recebidos' ? [
+  const receiptRows = tab==='Recebidos' ? [
     ...shipments.filter(shipment=>!linkedShipments.has(shipment.id)).map(shipment=>({
       shipment, date:shipment.date, situation:shipmentSituation(shipment), order:shipmentOrder.get(shipment.id)!
     })),
@@ -764,7 +758,7 @@ export default function Workspace() {
               </Link>)}
             </nav>
           </> : <div className="heading-actions">
-            {(tab==='Acompanhamento' || visiblePlanningMenu.some(item=>item.label===tab)) && <div className={tab==='Relatórios'?'month-control report-month-control':'month-control'}>
+            {visiblePlanningMenu.some(item=>item.label===tab) && <div className={tab==='Relatórios'?'month-control report-month-control':'month-control'}>
               <button aria-label="Mês anterior" onClick={()=>setMonth(nonce(month,-1))}><ChevronLeft size={15}/></button>
               <label>
                 <CalendarDays size={16}/>
@@ -775,8 +769,8 @@ export default function Workspace() {
               <button aria-label="Próximo mês" onClick={()=>setMonth(nonce(month,1))}><ChevronRight size={15}/></button>
             </div>}
             {scheduledView && canPlan && <button className="button primary" onClick={()=>setOperation({kind:'entryMonth'})}><Plus size={17}/> Nova programação</button>}
-            {movementView==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
-            {movementView==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
+            {tab==='Entregas' && canDeliver && <button className="button primary" onClick={()=>setOperation({kind:'shipment'})}><Plus size={17}/> Registrar entrega</button>}
+            {tab==='Recebidos' && canReceive && <button className="button primary" onClick={()=>setOperation({kind:'receipt'})}><Plus size={17}/> Registrar recebido</button>}
             {tab==='Notificações' && canSendNotifications && <DeleteIssuedNotifications key={profile.email} onDeleted={count=>{
               void notifications.refresh();
               setToast({type:'success',title:count===0?'Nenhuma notificação no período':'Exclusão concluída',
@@ -786,10 +780,6 @@ export default function Workspace() {
             {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>}
         </div>
-        {tab==='Acompanhamento' && <div className="tracking-views" role="group" aria-label="Registros de acompanhamento">
-          {trackingViews.map(view=><button key={view} type="button" className="button"
-            aria-pressed={trackingView===view} onClick={()=>setTrackingView(view)}>{workspaceTabLabel(view)}</button>)}
-        </div>}
         {tab==='Notificações' && canSendNotifications && <NotificationComposer key={profile.email}
           onError={description=>setToast({type:'error',title:'Confira os dados da notificação',description})}
           onSent={recipientCount=>setToast({type:'success',title:'Notificação enviada',description:recipientCount===1
@@ -813,7 +803,7 @@ export default function Workspace() {
           {planningTable()}
           {!planning&&<div className="panel-footer"><span>{ordered.length} {ordered.length===1?'registro':'registros'}</span><button className="text-button" onClick={()=>{setMonth(today.slice(0,7));go('Programação');}}>Ver todas as programações <ArrowRight size={15}/></button></div>}
         </section>}
-        {movementView==='Entregas'&& <section className="panel movement-panel">
+        {tab==='Entregas'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Entregas registradas</h2>
@@ -841,7 +831,7 @@ export default function Workspace() {
                 </RowActions> : <td/>}
               </tr>}/>
         </section>}
-        {movementView==='Recebidos'&& <section className="panel movement-panel">
+        {tab==='Recebidos'&& <section className="panel movement-panel">
           <div className="panel-heading">
             <div>
               <h2>Materiais recebidos</h2>

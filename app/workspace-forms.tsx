@@ -102,6 +102,14 @@ function submittedCode(value:string,previous='') {
   if (code===formatCode(previous)) return previous;
   return /^\d{1,3}(?:\.\d{3})+$/.test(code) ? code.replaceAll('.','') : code;
 }
+function MovementNumberInput({name,initial='',placeholder}:{name:'nf'|'freight';initial?:string;placeholder:string}) {
+  const [value,setValue] = useState(()=>submittedCode(initial));
+  return <input name={name} inputMode="numeric" autoComplete="off" maxLength={180}
+    placeholder={placeholder} value={value} onChange={event=>{
+      const next = event.currentTarget.value;
+      if (/^\d*$/.test(next)) setValue(next);
+    }}/>;
+}
 function Quantity({name='quantity',initial,placeholder='0,000'}:{name?:string;initial?:number;placeholder?:string}) {
   return <GroupedInput name={name} defaultValue={initial===undefined ? '' : quantityInputValue(initial)} placeholder={placeholder}/>;
 }
@@ -343,8 +351,6 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     }
     if (movementForm) {
       input.quantity = amount;
-      input.nf = submittedCode(String(form.nf ?? ''),initialInvoiceNumber);
-      input.freight = submittedCode(String(form.freight ?? ''),initialFreightNumber);
     }
     if (kind==='shipment') {
       input.entry = lockedEntryId ?? form.entry;
@@ -473,8 +479,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             <Field label="Quantidade na nota fiscal"><GroupedInput name="quantity" value={quantity} onValueChange={changeInvoiceQuantity}/></Field>
             <Field label="Unidade na nota fiscal">{kind==='shipment' ? <CatalogUnitSelect initial={shipment?.unit}/> :
               <CatalogUnitSelect key={JSON.stringify([supplier,material])} initial={actualUnit} onChange={changeReceiptUnit}/>}</Field>
-            <Field label="Número da nota fiscal"><CodeInput name="nf" initial={initialInvoiceNumber} placeholder="Informe o número da nota fiscal"/></Field>
-            <Field label="Número do frete"><CodeInput name="freight" initial={initialFreightNumber} placeholder="Informe o número do frete"/></Field>
+            <Field label="Número da nota fiscal"><MovementNumberInput name="nf" initial={initialInvoiceNumber} placeholder="Informe o número da nota fiscal"/></Field>
+            <Field label="Número do frete"><MovementNumberInput name="freight" initial={initialFreightNumber} placeholder="Informe o número do frete"/></Field>
             {kind==='shipment'&&<Field label="Observações" wide><textarea name="notes" rows={3} defaultValue={shipment?.notes} placeholder="Adicione sua observações"/></Field>}
             {kind==='receipt'&&<>
               <Field label="Entrega"><Input name="date" type="date" initial={editingReceipt?.date ?? pendingShipment?.date ?? currentPlanningDay()}/></Field>

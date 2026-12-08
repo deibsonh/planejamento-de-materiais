@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, productionDayBlock, productionDayLabels, PROFILE_ROLES, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
-import { CATALOG_NAME_LIMIT, orderTypeInput, productionDayExceptionInput, separateForZeroingInput } from './form-input';
+import { CATALOG_NAME_LIMIT, movementNumberInputs, orderTypeInput, productionDayExceptionInput, separateForZeroingInput } from './form-input';
 import { publishOperationalNotification, removeNotificationRecipient, renameNotificationScope } from './notifications';
 import { ForbiddenError, isBootstrapAdmin, UserError } from './server';
 type Input = Record<string, unknown>;
@@ -16,6 +16,26 @@ export const operationInput = z.looseObject({
 });
 const value = (input:Input,key:string) => textInput.safeParse(input[key]).data ?? '';
 function need(condition:unknown, message:string): asserts condition { if (!condition) throw new UserError(message); }
+function readMovementNumbers(data:Data,input:Input,supplier:string,shipmentId?:string) {
+  const read = (field:keyof typeof movementNumberInputs) => {
+    const result = movementNumberInputs[field].safeParse(input[field]);
+    if (!result.success) throw new UserError(result.error.issues[0].message);
+    return result.data ?? '';
+  };
+  const nf = read('nf');
+  const freight = read('freight');
+  const key = (number:string) => number.trim().replace(/^(\d{1,3}(?:\.\d{3})+)$/, grouped=>grouped.replaceAll('.',''))
+    .replace(/^0+(?=\d)/,'');
+  const records = [
+    ...data.shipments.filter(record=>record.supplier===supplier && record.id!==shipmentId),
+    ...data.receipts.filter(record=>record.supplier===supplier && record.shipment!==shipmentId)
+  ];
+  const invoiceKey = key(nf);
+  const freightKey = key(freight);
+  need(!nf || !records.some(record=>key(record.nf)===invoiceKey),'Já existe uma nota fiscal com esse número para este fornecedor');
+  need(!freight || !records.some(record=>key(record.freight)===freightKey),'Já existe um frete com esse número para este fornecedor');
+  return {nf,freight};
+}
 function required(input:Input,key:string,label:string) {
   const result = requiredText.safeParse(input[key]);
   need(result.success, 'Informe ' + label);
@@ -236,12 +256,12 @@ export function apply(data:Data,profile:Profile,input:Input) {
       }
       const notes = value(input,'notes');
       need(notes.length<=1000,'Informe observações com até 1.000 caracteres');
-      const shipment:Shipment = {...item,id:previous?.id ?? id,date:date(input,'date'),
-        quantity:number(input,'quantity'),unit:registeredUnit(input),nf:value(input,'nf'),freight:value(input,'freight'),
+      const movementNumbers = readMovementNumbers(data,input,item.supplier,previous?.id);
+      const shipment:Shipment = {...item,...movementNumbers,id:previous?.id ?? id,date:date(input,'date'),
+        quantity:number(input,'quantity'),unit:registeredUnit(input),
         notes,entry:entryId,author:previous?.author ?? author,separateForZeroing:previous?.separateForZeroing,
         creatorId:previous ? previous.creatorId : profile.notificationId,
         registeredAt:previous?.registeredAt ?? new Date().toISOString()};
-      need(shipment.freight.length <= 180,'Informe um número de frete com até 180 caracteres');
       const sameMeasurement = previous && same(previous,item) && previous.unit===shipment.unit && previous.quantity===shipment.quantity;
       if (!sameMeasurement) {
         const standardUnit = shipment.unit===data.materials.find(m=>m.id===item.material)!.unit;
@@ -311,10 +331,9 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(classification.success,'Informe a classificação da carga');
       const separateForZeroing = classification.data;
       const previousClassification = approvedDelivery?.separateForZeroing===true;
-      const freight = value(input,'freight');
+      const {nf,freight} = readMovementNumbers(data,input,item.supplier,approvedDelivery?.id);
       const receiptDate = date(input,'date');
       const linkedShipmentId = approvedDelivery?.id ?? randomUUID();
-      need(freight.length <= 180,'Informe um número de frete com até 180 caracteres');
       if (approval) {
         need(!data.receipts.some(record=>record.shipment===approval),'Esta entrega já possui um recebimento registrado');
       }
@@ -340,7 +359,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const allocated = round(allocations.reduce((sum,a)=>sum+a.quantity,0));
       need(allocated === converted,'Distribua toda a quantidade recebida entre as linhas selecionadas');
       const receipt:Receipt = {...item,id:previous?.id ?? id,date:receiptDate,quantity,unit,converted,factor:conversion?.factor ?? 1,
-        operation:conversion?.operation ?? 'identity',nf:value(input,'nf'),freight,shipment:linkedShipmentId,allocations,author:previous?.author ?? author};
+        operation:conversion?.operation ?? 'identity',nf,freight,shipment:linkedShipmentId,allocations,author:previous?.author ?? author};
       const closingEntries = new Set(allocations.filter(allocation=>allocation.close).map(allocation=>allocation.entry));
       for (const entry of data.entries) {
         if (closingEntries.has(entry.id)) entry.closed = true;
