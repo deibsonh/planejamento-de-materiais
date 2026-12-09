@@ -7,7 +7,7 @@ import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, pendingDeliveryQuantities, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
@@ -599,6 +599,7 @@ export default function Workspace() {
     ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
     : []);
   const scheduledView = planning || overview;
+  const pendingQuantities = scheduledView ? pendingDeliveryQuantities(data) : undefined;
   const movementQuery = normalizeSearch(movementSearch);
   const matchingScope = (record:{supplier:string;material:string}) => {
     return !movementQuery || [
@@ -659,7 +660,7 @@ export default function Workspace() {
     const columns = ['Entrega','Material','Fornecedor','Programado','Recebido','Pendente','Faturado','Situação','Ações'];
     const renderRow = ({entry:e,actual,label}:typeof ordered[number])=>{
         const material=materials.get(e.material);
-        const balance = planningBalance(e,actual);
+        const balance = planningBalance(e,actual+(pendingQuantities?.get(e.id) ?? 0));
         const hasReceipts = entriesWithReceipts.has(e.id);
         const invoiced = invoicedEntries.has(e.id);
         const urgent = getOrderType(e)==='urgent' && !invoiced;
@@ -667,7 +668,7 @@ export default function Workspace() {
         const canDeleteEntry = canDeletePlanning && !linked;
         const openEntry = !e.canceled && !e.closed && label!=='Entregue';
         const canEditEntry = canPlan && openEntry;
-        const canRegisterDelivery = openEntry && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
+        const canRegisterDelivery = openEntry && balance>0 && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
         const canRegisterReceipt = openEntry && (planning || canPlan) && canReceive;
         const canViewDetails = label==='Entregue' && hasReceipts;
         return <tr key={e.id} className={urgent?'urgent-planning-entry':undefined}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>

@@ -30,7 +30,7 @@ export function hasPlanningLinks(data: Pick<PlanningData,'shipments'|'receipts'>
   return data.shipments.some(shipment=>shipment.entry===entryId) ||
     data.receipts.some(receipt=>receipt.allocations.some(allocation=>allocation.entry===entryId));
 }
-export type Shipment = Scope & { id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; creatorId:string; entry: string; rejected?: boolean; separateForZeroing?: boolean; registeredAt: string };
+export type Shipment = Scope & { converted?: number; id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; creatorId:string; entry: string; rejected?: boolean; separateForZeroing?: boolean; registeredAt: string };
 type PlanningInvoice = Pick<Shipment,'id'|'quantity'|'unit'|'nf'|'freight'|'notes'> & {
   entry:string; date:string; allocatedQuantity?:number;
 };
@@ -143,6 +143,23 @@ export const REGISTERED_UNITS = [
 
 export function received(data: PlanningData, id: string) {
   return round(data.receipts.flatMap(r => r.allocations).filter(a => a.entry === id).reduce((sum, a) => sum + a.quantity, 0));
+}
+export function shipmentQuantityInMaterialUnit(data: PlanningData, shipment: Pick<Shipment,'supplier'|'material'|'unit'|'quantity'>) {
+  const material = data.materials.find(item=>item.id===shipment.material);
+  if (material?.unit===shipment.unit) return round(shipment.quantity);
+  const conversion = data.conversions.find(item=>item.material===shipment.material && item.supplier===shipment.supplier && item.unit===shipment.unit);
+  if (conversion) return round(conversion.operation==='divide' ? shipment.quantity/conversion.factor : shipment.quantity*conversion.factor);
+}
+export function pendingDeliveryQuantities(data: PlanningData, excludedShipmentId?: string) {
+  const approved = new Set(data.receipts.map(receipt=>receipt.shipment));
+  const quantities = new Map<string,number>();
+  for (const shipment of data.shipments) {
+    if (shipment.rejected || shipment.id===excludedShipmentId || approved.has(shipment.id)) continue;
+    const quantity = shipment.converted ?? shipmentQuantityInMaterialUnit(data,shipment);
+    if (quantity===undefined || !Number.isFinite(quantity) || quantity<=0) continue;
+    quantities.set(shipment.entry,round((quantities.get(shipment.entry) ?? 0)+quantity));
+  }
+  return quantities;
 }
 export function round(value: number) { return Math.round((value + Number.EPSILON) * 1000) / 1000; }
 

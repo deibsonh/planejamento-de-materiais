@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { accountInput, accountWithPasswordInput } from '@/lib/account-input';
 import { CATALOG_NAME_LIMIT, materialFormInput, operationFormInputs, profileFormInput, supplierFormInput, validPlannedQuantity } from '@/lib/form-input';
 import type { Material } from '@/lib/model';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, planningInvoices, productionDayBlock, productionDayLabels, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, pendingDeliveryQuantities, planningInvoices, productionDayBlock, productionDayLabels, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
 
 const deletionTitles = {
   deleteEntry:'Excluir programação',
@@ -51,12 +51,13 @@ function Input({name,type='text',placeholder,initial,maxLength}:{name:string;typ
 function quantityInputValue(value:number) {
   return value.toLocaleString('pt-BR',{maximumSignificantDigits:21});
 }
-function GroupedInput({code=false,onValueChange,placeholder='0,000',...props}:Omit<ComponentProps<'input'>,'onChange'|'type'|'inputMode'> & {
+function GroupedInput({code=false,maxDigits,onValueChange,placeholder='0,000',...props}:Omit<ComponentProps<'input'>,'onChange'|'type'|'inputMode'> & {
   code?:boolean;
+  maxDigits?:number;
   onValueChange?:(value:string)=>void;
 }) {
   const groupedCode = useRef(code && typeof props.defaultValue==='string' && /^[\d.]+$/.test(props.defaultValue));
-  return <input {...props} inputMode={code ? 'text' : 'decimal'} placeholder={placeholder} onKeyDown={event=>{
+  return <input {...props} inputMode={maxDigits!==undefined ? 'numeric' : code ? 'text' : 'decimal'} placeholder={placeholder} onKeyDown={event=>{
     const input = event.currentTarget;
     const caret = input.selectionStart;
     if (caret===null || caret!==input.selectionEnd || (code && !/^[\d.]+$/.test(input.value))) return;
@@ -67,6 +68,7 @@ function GroupedInput({code=false,onValueChange,placeholder='0,000',...props}:Om
     const text = input.value;
     const caret = input.selectionStart ?? text.length;
     const raw = text.replaceAll('.','');
+    if (maxDigits!==undefined && (!/^\d*$/.test(raw) || raw.length>maxDigits)) return;
     const previousWasGrouped = groupedCode.current;
     groupedCode.current = code && /^\d[\d.]*$/.test(text);
     if (code ? /^[\d.]+$/.test(text) : /^[\d.]*(?:,\d*)?$/.test(text)) {
@@ -103,12 +105,9 @@ function submittedCode(value:string,previous='') {
   return /^\d{1,3}(?:\.\d{3})+$/.test(code) ? code.replaceAll('.','') : code;
 }
 function MovementNumberInput({name,initial='',placeholder}:{name:'nf'|'freight';initial?:string;placeholder:string}) {
-  const [value,setValue] = useState(()=>submittedCode(initial));
-  return <input name={name} inputMode="numeric" autoComplete="off" maxLength={180}
-    placeholder={placeholder} value={value} onChange={event=>{
-      const next = event.currentTarget.value;
-      if (/^\d*$/.test(next)) setValue(next);
-    }}/>;
+  const [value,setValue] = useState(()=>formatCode(submittedCode(initial)));
+  return <GroupedInput code maxDigits={180} name={name} autoComplete="off"
+    placeholder={placeholder} value={value} onValueChange={setValue}/>;
 }
 function Quantity({name='quantity',initial,placeholder='0,000'}:{name?:string;initial?:number;placeholder?:string}) {
   return <GroupedInput name={name} defaultValue={initial===undefined ? '' : quantityInputValue(initial)} placeholder={placeholder}/>;
@@ -155,7 +154,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const [initialSeparateLoad] = useState(()=>Boolean(receiptShipment?.separateForZeroing));
   const [separateForZeroing,setSeparateForZeroing] = useState(initialSeparateLoad);
   const lockedEntryId = kind==='shipment' ? shipment?.entry : undefined;
-  const shipmentOrder = kind==='shipment' && data.entries.find(entry=>entry.id===(lockedEntryId ?? operation.entryId));
+  const shipmentOrder = kind==='shipment' ? data.entries.find(entry=>entry.id===(lockedEntryId ?? operation.entryId)) : undefined;
   const linkForm = kind==='supplierMaterial';
   const catalogPair = kind==='conversion' || linkForm;
   const initialScope = catalogPair ? previousScope : movement ?? initial;
@@ -218,9 +217,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   }
   const {actualUnit,missingReceiptConversion,convert} = receiptMeasurement(unit);
   const previousAllocations = new Map(editingReceipt?.allocations.map(row=>[row.entry,row]));
-  const balanceFor = (entry:Entry) => round(entry.quantity-received(data,entry.id)+(previousAllocations.get(entry.id)?.quantity ?? 0));
+  const pendingQuantities = movementForm ? pendingDeliveryQuantities(data,kind==='shipment' ? shipment?.id : receiptShipment?.id) : undefined;
+  const balanceFor = (entry:Entry) => round(entry.quantity-received(data,entry.id)-(pendingQuantities?.get(entry.id) ?? 0)
+    +(previousAllocations.get(entry.id)?.quantity ?? 0));
   const available = data.entries.filter(entry=>entry.supplier===supplier && entry.material===material &&
-    (previousAllocations.has(entry.id) || (!entry.canceled && !entry.closed && balanceFor(entry)>0))).sort((a,b)=>a.date.localeCompare(b.date));
+    (entry.id===lockedEntryId || previousAllocations.has(entry.id) || (!entry.canceled && !entry.closed && balanceFor(entry)>0))).sort((a,b)=>a.date.localeCompare(b.date));
   function allocateOrder(rows:AllocationRow[],index:number,entryId:string,measurement=receiptMeasurement(unit)) {
     const {convert,missingReceiptConversion} = measurement;
     const entry = available.find(order=>order.id===entryId);
@@ -351,9 +352,8 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     }
     if (movementForm) {
       input.quantity = amount;
-    }
-    if (kind==='shipment') {
-      input.entry = lockedEntryId ?? form.entry;
+      input.nf = submittedCode(String(form.nf));
+      input.freight = submittedCode(String(form.freight));
     }
     if (kind==='receipt') {
       input.unit = actualUnit;
@@ -465,12 +465,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         </div>}
         {kind==='shipment'&& <div className="form-grid">
           <Field label="Pedido">
-            {lockedEntryId ? <input readOnly value={shipmentOrder ? `${scheduledOrderLabel(shipmentOrder)} · ${fmt(balanceFor(shipmentOrder))} ${chosen?.unit ?? ''}`.trim() : lockedEntryId}/> :
-              <select className="scheduled-order-select" key={JSON.stringify([supplier,material])} name="entry" disabled={!available.length}
-                defaultValue={available.some(entry=>entry.id===operation.entryId) ? operation.entryId : ''}>
-                <option value="">{!supplier || !material ? 'Selecione o material e o fornecedor' : available.length ? 'Selecione um pedido' : 'Nenhum pedido com saldo pendente'}</option>
-                {available.map(entry=><option key={entry.id} value={entry.id}>{scheduledOrderLabel(entry)} · {fmt(balanceFor(entry))} {chosen?.unit}</option>)}
-              </select>}
+            <select className="scheduled-order-select" key={JSON.stringify([supplier,material])} name="entry" disabled={!available.length}
+              defaultValue={available.some(entry=>entry.id===shipmentOrder?.id) ? shipmentOrder?.id : ''}>
+              <option value="">{!supplier || !material ? 'Selecione o material e o fornecedor' : available.length ? 'Selecione um pedido' : 'Nenhum pedido com saldo pendente'}</option>
+              {available.map(entry=><option key={entry.id} value={entry.id}>{scheduledOrderLabel(entry)} · {fmt(Math.max(0,balanceFor(entry)))} {chosen?.unit}</option>)}
+            </select>
           </Field>
           <Field label="Entrega"><Input name="date" type="date" initial={shipment?.date ?? (shipmentOrder ? shipmentOrder.date : currentPlanningDay())}/></Field>
         </div>}

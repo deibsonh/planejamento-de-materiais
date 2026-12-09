@@ -1,4 +1,4 @@
-import { calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, holidaysForMonth, monthLabel, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
+import { calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, holidaysForMonth, monthLabel, pendingDeliveryQuantities, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
 import { holidayBadge } from './calendar-holidays';
 
 export const REPORTS = {
@@ -85,14 +85,14 @@ function quantitiesByEntry(receipts: Receipt[]) {
   return quantities;
 }
 
-function materialsReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>): Report {
+function materialsReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>, pending: Map<string, number>): Report {
   const catalog = new Map(data.materials.map(material => [material.id, material]));
   const totals = new Map<string, {planned: number; actual: number; pending: number}>();
   for (const entry of entries) {
     if (entry.canceled) continue;
     const row = totals.get(entry.material) ?? {planned: 0, actual: 0, pending: 0};
     row.planned += entry.quantity;
-    row.pending += planningBalance(entry, round(quantities.get(entry.id) ?? 0));
+    row.pending += planningBalance(entry, (quantities.get(entry.id) ?? 0)+(pending.get(entry.id) ?? 0));
     totals.set(entry.material, row);
   }
   for (const receipt of data.receipts) {
@@ -118,7 +118,7 @@ function materialsReport(data: PlanningData, month: string, entries: Entry[], qu
   };
 }
 
-function trackingReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>): Report {
+function trackingReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>, pending: Map<string, number>): Report {
   const catalog = new Map(data.materials.map(material => [material.id, material]));
   const today = currentPlanningDay();
   return {
@@ -133,7 +133,7 @@ function trackingReport(data: PlanningData, month: string, entries: Entry[], qua
       const material = catalog.get(entry.material);
       const actual = round(quantities.get(entry.id) ?? 0);
       return [dateLabel(entry.date), entry.material, material?.name ?? entry.material, entry.supplier, material?.unit ?? '',
-        entry.quantity, actual, planningBalance(entry, actual), planningStatus(entry, actual, today)];
+        entry.quantity, actual, planningBalance(entry, actual+(pending.get(entry.id) ?? 0)), planningStatus(entry, actual, today)];
     })
   };
 }
@@ -299,7 +299,8 @@ function buildPlanningReport(type: 'materiais' | 'acompanhamento', data: Plannin
   const entries = data.entries.filter(entry => entry.date.startsWith(month + '-') && (!materialIds || materialIds.has(entry.material)));
   const quantities = quantitiesByEntry(data.receipts);
   const reportData = materialIds ? {...data, receipts: data.receipts.filter(receipt => materialIds.has(receipt.material))} : data;
-  return type === 'materiais' ? materialsReport(reportData, month, entries, quantities) : trackingReport(data, month, entries, quantities);
+  const pending = pendingDeliveryQuantities(data);
+  return type === 'materiais' ? materialsReport(reportData, month, entries, quantities, pending) : trackingReport(data, month, entries, quantities, pending);
 }
 
 export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningData, month: string, group?: MaterialGroupSelection): Report {

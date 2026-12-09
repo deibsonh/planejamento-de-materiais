@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, productionDayBlock, productionDayLabels, PROFILE_ROLES, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
+import { allowed, canManageOperation, canManageProfiles, canManageReportGroups, dateLabel, formatCode, getOrderType, getSupplierDetails, hasAdministrationAccess, hasOperationalAccess, hasPlanningLinks, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, orderTypes, pendingDeliveryQuantities, productionDayBlock, productionDayLabels, PROFILE_ROLES, received, REGISTERED_UNITS, round, shipmentQuantityInMaterialUnit, supplierMaterialAvailable, type Data, type Entry, type Receipt, type HistoryCategory, type Profile, type Scope, type Allocation, type Conversion, type Shipment, type SupplierDetails } from './model';
 import { CATALOG_NAME_LIMIT, movementNumberInputs, orderTypeInput, productionDayExceptionInput, separateForZeroingInput } from './form-input';
 import { publishOperationalNotification, removeNotificationRecipient, renameNotificationScope } from './notifications';
 import { ForbiddenError, isBootstrapAdmin, UserError } from './server';
@@ -177,10 +177,12 @@ export function apply(data:Data,profile:Profile,input:Input) {
       if (!retainsDelivery) requireProductionDay(data,plannedDate);
       if (previous) {
         const actual = received(data,previous.id);
+        const committed = round(actual+(pendingDeliveryQuantities(data).get(previous.id) ?? 0));
         need(actual < previous.quantity,'Não é possível editar uma programação concluída');
         need(same(previous,item) || !data.shipments.some(shipment=>shipment.entry===previous.id),
           'Mantenha fornecedor e material da programação vinculada à entrega');
         need(!actual || (same(previous,item) && quantity >= actual),'A programação deve preservar as baixas já registradas');
+        need(quantity>=Math.min(previous.quantity,committed),'A programação deve preservar o saldo comprometido pelas entregas registradas');
         log = `Alterou ${formatCode(previous.material)} / ${previous.supplier}: ${previous.date} · ${previous.quantity} · ${orderTypes[getOrderType(previous)]} → ${formatCode(item.material)} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
         Object.assign(previous,{...item,date:plannedDate,quantity,orderType});
       } else {
@@ -247,12 +249,13 @@ export function apply(data:Data,profile:Profile,input:Input) {
         'Não é possível alterar esta entrega porque existe um recebimento aprovado vinculado');
       const item = scope(data,input,profile);
       need(supplierMaterialAvailable(data,item,previous),'Vincule o material ao fornecedor em Cadastros');
-      const entryId = previous?.entry ?? required(input,'entry','o pedido programado');
+      const entryId = Object.hasOwn(input,'entry') || !previous ? required(input,'entry','o pedido programado') : previous.entry;
       const entry = data.entries.find(e=>e.id===entryId);
       need(entry && same(entry,item),'Selecione a programação correspondente à entrega');
-      if (!previous) {
-        need(!entry.canceled && !entry.closed && received(data,entry.id)<entry.quantity,
-          'A programação está indisponível para registrar uma entrega');
+      if (entryId!==previous?.entry) {
+        const committed = round(received(data,entry.id)+(pendingDeliveryQuantities(data,previous?.id).get(entry.id) ?? 0));
+        need(!entry.canceled && !entry.closed && committed<entry.quantity,
+          'A programação está sem saldo disponível para registrar a entrega');
       }
       const notes = value(input,'notes');
       need(notes.length<=1000,'Informe observações com até 1.000 caracteres');
@@ -263,14 +266,12 @@ export function apply(data:Data,profile:Profile,input:Input) {
         creatorId:previous ? previous.creatorId : profile.notificationId,
         registeredAt:previous?.registeredAt ?? new Date().toISOString()};
       const sameMeasurement = previous && same(previous,item) && previous.unit===shipment.unit && previous.quantity===shipment.quantity;
-      if (!sameMeasurement) {
-        const standardUnit = shipment.unit===data.materials.find(m=>m.id===item.material)!.unit;
-        const conversion = data.conversions.find(c=>same(c,item) && c.unit===shipment.unit);
-        const converted = standardUnit ? round(shipment.quantity) : conversion
-          ? round(conversion.operation==='divide' ? shipment.quantity/conversion.factor : shipment.quantity*conversion.factor)
-          : undefined;
-        need(converted===undefined || (Number.isFinite(converted) && converted > 0 && converted <= 1e10),'A quantidade convertida precisa ser válida');
+      const converted = (sameMeasurement ? previous.converted : undefined) ?? shipmentQuantityInMaterialUnit(data,shipment);
+      if (!sameMeasurement || entryId!==previous?.entry) {
+        need(converted!==undefined,'Cadastre a conversão para esta unidade antes de registrar a entrega');
+        need(Number.isFinite(converted) && converted > 0 && converted <= 1e10,'A quantidade convertida precisa ser válida');
       }
+      shipment.converted = converted;
       if (previous) data.shipments = data.shipments.map(item=>item===previous?shipment:item);
       else data.shipments.push(shipment);
       log = `${previous?'Editou':'Registrou'} entrega de ${shipment.quantity} ${shipment.unit} · ${item.supplier} · ${shipment.date}`;
@@ -340,6 +341,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const selectedAllocations = z.array(inputObject).nonempty().safeParse(input.allocations);
       need(selectedAllocations.success,'Escolha pelo menos uma linha para baixar');
       if (previous) removeReceipt(data,previous);
+      const pendingQuantities = pendingDeliveryQuantities(data,approvedDelivery?.id);
       const seen = new Set<string>();
       const allocations:Allocation[] = selectedAllocations.data.map(allocation => {
         const entry = data.entries.find(e => e.id === value(allocation,'entry'));
@@ -347,10 +349,10 @@ export function apply(data:Data,profile:Profile,input:Input) {
         need(amount > 0,'Informe uma baixa de pelo menos 0,001');
         const close = allocation.close === true;
         const unchanged = previous?.allocations.find(row=>row.entry===entry?.id && row.quantity===amount && row.close===close);
-        need(entry && same(entry,item) && !seen.has(entry.id) && (unchanged || (!entry.canceled && !entry.closed && received(data,entry.id) < entry.quantity)),
+        const balance = entry ? round(entry.quantity-received(data,entry.id)-(pendingQuantities.get(entry.id) ?? 0)) : 0;
+        need(entry && same(entry,item) && !seen.has(entry.id) && (unchanged || (!entry.canceled && !entry.closed && balance>0)),
           'Selecione linhas distintas com saldo pendente para este fornecedor e material');
         seen.add(entry.id);
-        const balance = round(entry.quantity-received(data,entry.id));
         need(!approvedDelivery || unchanged || close || amount <= balance,
           'Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente');
         const balanceBefore = unchanged ? unchanged.balanceBefore : balance;
@@ -365,11 +367,11 @@ export function apply(data:Data,profile:Profile,input:Input) {
         if (closingEntries.has(entry.id)) entry.closed = true;
       }
       if (approvedDelivery) {
-        Object.assign(approvedDelivery,{quantity,unit,nf:receipt.nf,freight,date:receiptDate});
+        Object.assign(approvedDelivery,{quantity,unit,converted,nf:receipt.nf,freight,date:receiptDate});
         if (separateForZeroing!==undefined) approvedDelivery.separateForZeroing = separateForZeroing;
         if (approval) notifyDeliveryDecision(data,profile,approvedDelivery,'deliveryApproved');
       } else {
-        data.shipments.push({...item,id:linkedShipmentId,date:receiptDate,quantity,unit,nf:receipt.nf,freight,
+        data.shipments.push({...item,id:linkedShipmentId,date:receiptDate,quantity,unit,converted,nf:receipt.nf,freight,
           notes:'',entry:allocations[0].entry,author,creatorId:profile.notificationId,separateForZeroing,registeredAt:new Date().toISOString()});
       }
       data.receipts.splice(existingIndex,0,receipt);
