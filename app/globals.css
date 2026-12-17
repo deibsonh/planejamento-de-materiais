@@ -222,6 +222,10 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
 }
 @container movement (max-width:620px){
   .dashboard-deliveries-table :is(th,td):nth-last-child(2){display:none}
+  .dashboard-deliveries-table.movement-table{overflow-wrap:anywhere}
+  .dashboard-deliveries-table :is(th,td):not(.empty){padding-inline:6px}
+  .dashboard-deliveries-table th:nth-child(6){width:32%}
+  .dashboard-deliveries-table th:last-child{width:64px}
 }
 @container movement (max-width:480px){
   .planning-month-table :is(th,td):nth-child(8),

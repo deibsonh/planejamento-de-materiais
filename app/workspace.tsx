@@ -191,6 +191,11 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
       if (gapCount<1) return;
       setVisibleColumnCount(visibleLabels.length===labels.length ? undefined : visibleLabels.length);
       const cells = visibleLabels.map(label=>label.parentElement!);
+      if (table.classList.contains('dashboard-deliveries-table') && visibleLabels.length===3) {
+        table.style.removeProperty('--table-label-min-width');
+        cells.forEach(cell=>cell.style.removeProperty('width'));
+        return;
+      }
       const widths = visibleLabels.map(label=>label.getBoundingClientRect().width);
       const occupied = widths.reduce((total,width)=>total+width,2*edgePadding);
       let minimumGap = allowBodyWrapping ? 26 : 32;
