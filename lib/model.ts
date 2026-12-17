@@ -155,6 +155,8 @@ export function pendingDeliveryQuantities(data: PlanningData, excludedShipmentId
   const quantities = new Map<string,number>();
   for (const shipment of data.shipments) {
     if (shipment.rejected || shipment.id===excludedShipmentId || approved.has(shipment.id)) continue;
+    // A chave sinaliza uma entrega pendente mesmo sem conversão disponível.
+    if (!quantities.has(shipment.entry)) quantities.set(shipment.entry,0);
     const quantity = shipment.converted ?? shipmentQuantityInMaterialUnit(data,shipment);
     if (quantity===undefined || !Number.isFinite(quantity) || quantity<=0) continue;
     quantities.set(shipment.entry,round((quantities.get(shipment.entry) ?? 0)+quantity));
@@ -255,4 +257,7 @@ export function formatCode(code:string) {
   return /^\d+$/.test(code) ? code.replace(/\B(?=(?:\d{3})+$)/g,'.') : code;
 }
 export function dateLabel(date: string) { return date.split('-').reverse().join('/'); }
+export function dateTimeLabel(iso:string) {
+  return new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+}
 export function currentMonth() { return new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo', year:'numeric',month:'2-digit'}).format(new Date()); }

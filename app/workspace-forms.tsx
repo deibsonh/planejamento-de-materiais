@@ -1,12 +1,12 @@
 'use client';
 import { PasswordField, passwordRulesText } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
-import { Fragment, useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { accountInput, accountWithPasswordInput } from '@/lib/account-input';
 import { CATALOG_NAME_LIMIT, materialFormInput, operationFormInputs, profileFormInput, supplierFormInput, validPlannedQuantity } from '@/lib/form-input';
-import type { Material } from '@/lib/model';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, pendingDeliveryQuantities, planningInvoices, productionDayBlock, productionDayLabels, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
+import type { Material, Receipt, Shipment } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, calendarDays, currentPlanningDay, dateLabel, dateTimeLabel, fmt, formatCode, getOrderType, getSupplierDetails, hasOperationalAccess, MATERIAL_TYPES, MAX_MATERIALS_PER_PAGE, monthLabel, orderTypes, pendingDeliveryQuantities, planningBalance, productionDayBlock, productionDayLabels, received, REGISTERED_UNITS, round, supplierMaterialAvailable, type PlanningData, type Entry, type Profile, type Scope } from '@/lib/model';
 
 const deletionTitles = {
   deleteEntry:'Excluir programação',
@@ -20,7 +20,7 @@ const titles = {
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
   supplierMaterial:'Novo vínculo',
   holiday:'Novo feriado', productionDayException:'Nova exceção de produção', pdfMaterialGroup:'Novo grupo de materiais',
-  receiptDetails:'Detalhes do recebimento', planningReceiptDetails:'Recebimentos da programação', planningInvoiceDetails:'Faturamento do pedido', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
+  receiptDetails:'Detalhes do recebimento', shipmentDetails:'Detalhes da entrega', planningReceiptDetails:'Recebimentos da programação', historyDetails:'Detalhes do registro', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
 };
 const catalogOperations = {
   material:{editTitle:'Editar material',deleteTitle:'Excluir material',deleteAction:'deleteMaterial',subject:'o material'},
@@ -128,6 +128,77 @@ function supplierNameWithCode(data:PlanningData,name:string) {
 function materialNameWithCodeAndUnit(material:Material|string) {
   return typeof material==='string' ? formatCode(material) : `${material.name} · ${formatCode(material.id)} · ${material.unit}`;
 }
+function MovementDetails({data,profile,record}:{data:PlanningData;profile:Profile;record:Entry|Shipment|Receipt}) {
+  const receipt = 'allocations' in record ? record : undefined;
+  const shipment = 'entry' in record ? record : undefined;
+  const entry = !('unit' in record) ? record : undefined;
+  const material = data.materials.find(item=>item.id===record.material);
+  const unit = material?.unit ?? '';
+  const quantity = receipt ? `${fmt(receipt.converted)} ${unit}`.trim() :
+    shipment ? `${fmt(shipment.quantity)} ${shipment.unit}` : fmt(record.quantity);
+  const receipts = receipt ? [receipt] : data.receipts.filter(item=>entry
+    ? item.allocations.some(allocation=>allocation.entry===entry.id)
+    : item.shipment===shipment?.id);
+  const displayedShipmentIds = new Set(receipts.map(item=>item.shipment));
+  const shipments = entry ? data.shipments.filter(item=>item.entry===entry.id && !displayedShipmentIds.has(item.id)) :
+    shipment && !displayedShipmentIds.has(shipment.id) ? [shipment] : [];
+  const movements = [...receipts,...shipments].sort((a,b)=>b.date.localeCompare(a.date));
+
+  return <>
+    <div className="form-grid">
+      <Field label="Material"><input readOnly value={materialNameWithCodeAndUnit(material ?? record.material)}/></Field>
+      <Field label="Fornecedor"><input readOnly value={supplierNameWithCode(data,record.supplier)}/></Field>
+      <Field label="Entrega"><input readOnly value={dateLabel(record.date)}/></Field>
+      <Field label="Quantidade"><input readOnly value={quantity}/></Field>
+    </div>
+    {!movements.length&&<p className="info">Nenhuma entrega ou recebimento registrado</p>}
+    {movements.map(movement=>{
+      const approvedReceipt = 'allocations' in movement ? movement : undefined;
+      const delivery = 'entry' in movement ? movement : data.shipments.find(item=>item.id===movement.shipment);
+      const deliveryOrder = 'entry' in movement ? data.entries.find(item=>item.id===movement.entry) : undefined;
+      const finalQuantity = approvedReceipt ? `${fmt(approvedReceipt.converted)} ${unit}`.trim() : undefined;
+      const status = approvedReceipt ? `Recebido ${finalQuantity}` : delivery?.rejected ? 'Entrega reprovada' :
+        data.receipts.some(item=>item.shipment===movement.id) ? 'Entrega aprovada' : 'Aguardando aprovação';
+
+      return <details className="planning-receipt-details" key={`${approvedReceipt?'receipt':'shipment'}-${movement.id}`}>
+        <summary>{status} · DIA {dateLabel(movement.date)}{movement.nf && ` · NF ${formatCode(movement.nf)}`}</summary>
+        <div className="planning-receipt-content">
+          <div className="form-grid">
+            <Field label="Quantidade na nota fiscal"><input readOnly value={fmt(movement.quantity)}/></Field>
+            <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(item=>item.value===movement.unit)?.label ?? movement.unit}/></Field>
+            <Field label="Número da nota fiscal"><input readOnly value={formatCode(movement.nf || '—')}/></Field>
+            <Field label="Número do frete"><input readOnly value={formatCode(movement.freight || '—')}/></Field>
+            <Field label="Entrega"><input readOnly value={dateLabel(movement.date)}/></Field>
+            <Field label="Registrado por"><input readOnly value={delivery?.author ?? movement.author}/></Field>
+            {approvedReceipt&&<>
+              <Field label="Quantidade final"><input readOnly value={finalQuantity}/></Field>
+              <Field label="Fator aplicado"><input readOnly value={approvedReceipt.operation==='identity' ? '× 1' : `${approvedReceipt.operation==='divide'?'÷':'×'} ${fmt(approvedReceipt.factor,8)}`}/></Field>
+            </>}
+            {delivery?.separateForZeroing&&hasOperationalAccess(profile)&&<Field label="Carga separada"><input readOnly value="Sim"/></Field>}
+            {delivery?.notes&&<Field label="Observações" wide><textarea readOnly rows={3} value={delivery.notes}/></Field>}
+          </div>
+          {(approvedReceipt?.allocations.length || deliveryOrder) ? <div className="allocation">
+            <div className="allocation-title"><h3>Pedidos relacionados</h3></div>
+            {approvedReceipt?.allocations.map(allocation=>{
+              const order = data.entries.find(item=>item.id===allocation.entry);
+              return <div className="allocation-row" key={allocation.entry}>
+                <div className="form-grid">
+                  <Field label="Pedido"><input readOnly value={`${order ? dateLabel(order.date) : 'Pedido indisponível'} · ${fmt(allocation.balanceBefore)} ${unit}`.trim()}/></Field>
+                  <Field label="Quantidade"><input readOnly value={`${fmt(allocation.quantity)} ${unit}`.trim()}/></Field>
+                </div>
+                {allocation.close&&<p className="info">Saldo encerrado</p>}
+              </div>;
+            })}
+            {deliveryOrder&&<div className="allocation-row form-grid">
+              <Field label="Pedido"><input readOnly value={dateLabel(deliveryOrder.date)}/></Field>
+              <Field label="Quantidade programada"><input readOnly value={`${fmt(deliveryOrder.quantity)} ${unit}`.trim()}/></Field>
+            </div>}
+          </div> : null}
+        </div>
+      </details>;
+    })}
+  </>;
+}
 export function OperationForm({operation,profile,data,month,demo,onClose,onSave,onError,notification}:Props) {
   const {kind,id,scope:previousScope} = operation;
   const catalog = kind in catalogOperations ? catalogOperations[kind as keyof typeof catalogOperations] : undefined;
@@ -218,6 +289,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const {actualUnit,missingReceiptConversion,convert} = receiptMeasurement(unit);
   const previousAllocations = new Map(editingReceipt?.allocations.map(row=>[row.entry,row]));
   const pendingQuantities = movementForm ? pendingDeliveryQuantities(data,kind==='shipment' ? shipment?.id : receiptShipment?.id) : undefined;
+  // A programação inclui a nota em aprovação. A alocação precisa mantê-la disponível.
+  const scheduledPending = pendingShipment ? pendingDeliveryQuantities(data) : undefined;
+  const displayedBalance = (entry:Entry) => scheduledPending
+    ? planningBalance(entry,received(data,entry.id)+(scheduledPending.get(entry.id) ?? 0))
+    : balanceFor(entry);
   const balanceFor = (entry:Entry) => round(entry.quantity-received(data,entry.id)-(pendingQuantities?.get(entry.id) ?? 0)
     +(previousAllocations.get(entry.id)?.quantity ?? 0));
   const available = data.entries.filter(entry=>entry.supplier===supplier && entry.material===material &&
@@ -291,19 +367,10 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     existingProductionException ? `${productionDayLabels[existingProductionException.status]} de ${dateLabel(existingProductionException.date)}` :
     kind==='supplier' ? id : existingGroup ? existingGroup.name : existingHoliday ? `${existingHoliday.description} (${dateLabel(existingHoliday.date)})` :
     previousScope && `${previousScope.supplier} / ${data.materials.find(m=>m.id===previousScope.material)?.name ?? formatCode(previousScope.material)}`;
-  const planningReceiptDetails = kind==='planningReceiptDetails';
-  const planningInvoiceDetails = kind==='planningInvoiceDetails';
-  const planningDetailsMaterial = planningReceiptDetails || planningInvoiceDetails ? data.materials.find(record=>record.id===initial?.material) : undefined;
   const accountLocked = kind==='accountSettings' && profile.role==='developer';
-  const readonly = accountLocked || kind==='receiptDetails' || planningReceiptDetails || planningInvoiceDetails;
-  const invoicesToDisplay = planningInvoiceDetails
-    ? planningInvoices(data.shipments,data.receipts).filter(invoice=>invoice.entry===operation.entryId)
-      .sort((a,b)=>b.date.localeCompare(a.date))
-    : [];
-  const receiptsToDisplay = planningReceiptDetails
-    ? data.receipts.filter(record=>record.allocations.some(allocation=>allocation.entry===operation.entryId))
-      .sort((a,b)=>b.date.localeCompare(a.date))
-    : kind==='receiptDetails' && receipt ? [receipt] : [];
+  const detailsRecord = kind==='planningReceiptDetails' ? initial : kind==='shipmentDetails' ? shipment : kind==='receiptDetails' ? receipt : undefined;
+  const historyRecord = kind==='historyDetails' ? data.history.find(record=>record.id===id) : undefined;
+  const readonly = accountLocked || kind==='receiptDetails' || kind==='shipmentDetails' || kind==='planningReceiptDetails' || kind==='historyDetails';
   const updateAllocation = (index:number, update:Partial<typeof allocations[number]>)=>setAllocations(rows=>rows.map((r,i)=>i===index?{...r,...update}:r));
   function changeScope(nextSupplier:string,nextMaterial:string) {
     setSupplier(nextSupplier);
@@ -360,7 +427,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
       if (editingReceipt) input.receiptId = editingReceipt.id;
       if (pendingShipment) input.approveShipment = pendingShipment.id;
       if (separateForZeroing!==initialSeparateLoad) input.separateForZeroing = separateForZeroing;
-      input.allocations = allocations.map(a=>({entry:a.entry,quantity:parseQuantity(a.amount),close:a.close}));
+      input.allocations = allocations.map(a=>({entry:a.entry,quantity:parseQuantity(a.amount),close:a.close && !pendingQuantities?.has(a.entry)}));
     }
     if (kind==='revoke') input.email = id;
     if (kind==='clearHistory') input.historyIds = operation.historyIds;
@@ -496,10 +563,11 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
             </div>
             {pendingShipment && !available.length && <p className="info">Não existe mais nenhum pedido programado pendente para este fornecedor e material, cadastre uma programação para aprovar o recebimento</p>}
             {missingReceiptConversion && <p className="info">Não existe uma conversão cadastrada para este material com essa unidade deste fornecedor, cadastre uma em cadastros ou converta de forma manual</p>}
-            {allocationBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente</p>}
+            {allocationBlocked && hasUnconfirmedExcess&&<p className="info" role="status">Distribua o excedente entre outros pedidos ou confirme o encerramento quando disponível</p>}
             {allocations.map((a,i)=>{
               const entry=available.find(e=>e.id===a.entry);
               const balance=entry?balanceFor(entry):0;
+              const hasOtherPending = pendingQuantities?.has(a.entry);
               const allocated=parseQuantity(a.amount);
               const difference=round(balance-allocated);
               const excess = difference<0 ? -difference :
@@ -508,19 +576,20 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
                 <Field label="Pedido"><select data-validation-field={`allocations.${i}.entry`} value={a.entry} onChange={e=>{
                   const entryId = e.target.value;
                   setAllocations(rows=>allocateOrder(rows,i,entryId));
-                }}><option value="">Selecione</option>{available.filter(e=>e.id===a.entry||!allocations.some(other=>other.entry===e.id)).map(e=><option key={e.id} value={e.id}>{scheduledOrderLabel(e)} · {fmt(balanceFor(e))} {chosen?.unit}</option>)}</select></Field>
+                }}><option value="">Selecione</option>{available.filter(e=>e.id===a.entry||!allocations.some(other=>other.entry===e.id)).map(e=><option key={e.id} value={e.id}>{scheduledOrderLabel(e)} · {fmt(displayedBalance(e))} {chosen?.unit}</option>)}</select></Field>
                 <Field label="Quantidade"><GroupedInput data-validation-field={`allocations.${i}.quantity`} value={a.amount} onValueChange={value=>{
                   const nextAmount=parseQuantity(value);
                   updateAllocation(i,{amount:value,close:nextAmount>0 && Math.sign(round(balance-nextAmount))===Math.sign(difference) && a.close});
                 }}/></Field>
                 {allocations.length>1&&<button type="button" className="icon-button danger" aria-label="Remover baixa" onClick={()=>setAllocations(allocations.filter((_,index)=>index!==i))}><Trash2 size={17}/></button>}
+                {entry&&allocated>0&&hasOtherPending&&(difference>0||excess>0)&&<p className="info allocation-notice">Há outra entrega pendente de aprovação relacionado a este pedido</p>}
               </div>
               <div className="form-grid">
-              {entry&&allocated>0&&difference>0&&<label className="check allocation-close">
+              {entry&&allocated>0&&!hasOtherPending&&difference>0&&<label className="check allocation-close">
                 <input type="checkbox" checked={a.close} onChange={e=>updateAllocation(i,{close:e.target.checked})}/>
                 Encerrar saldo faltante de {fmt(difference)} {chosen?.unit}?
               </label>}
-              {entry&&allocated>0&&excess>0&&<label className="check allocation-close">
+              {entry&&allocated>0&&!hasOtherPending&&excess>0&&<label className="check allocation-close">
                 <input type="checkbox" checked={a.close} onChange={e=>{
                   const close=e.target.checked;
                   if (editingReceipt) {
@@ -664,67 +733,13 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {kind==='revoke'&&<p>Excluir o perfil de {existingProfile?.name}? O histórico dos lançamentos continuará disponível</p>}
         {kind==='setProfileActive'&&<p>{title} de {existingProfile?.name}? {!operation.active&&'As sessões desse perfil serão encerradas'}</p>}
         {kind==='setHolidayActive'&&<p>{title} {catalogName}?</p>}
-        {(planningReceiptDetails || planningInvoiceDetails)&&initial&&<div className="form-grid">
-          <Field label="Material"><input readOnly value={materialNameWithCodeAndUnit(planningDetailsMaterial ?? initial.material)}/></Field>
-          <Field label="Fornecedor"><input readOnly value={supplierNameWithCode(data,initial.supplier)}/></Field>
-          <Field label="Entrega"><input readOnly value={dateLabel(initial.date)}/></Field>
-          <Field label="Quantidade"><input readOnly value={fmt(initial.quantity)}/></Field>
-        </div>}
-        {invoicesToDisplay.map(invoice=><div className="allocation form-grid" key={invoice.id}>
-          <Field label="Entrega"><input readOnly value={dateLabel(invoice.date)}/></Field>
-          <Field label="Quantidade na nota fiscal"><input readOnly value={`${fmt(invoice.quantity)} ${invoice.unit}`}/></Field>
-          {invoice.allocatedQuantity!==undefined&&<Field label="Quantidade abatida neste pedido"><input readOnly
-            value={`${fmt(invoice.allocatedQuantity)} ${planningDetailsMaterial?.unit ?? ''}`.trim()}/></Field>}
-          <Field label="Número da nota fiscal"><input readOnly value={formatCode(invoice.nf || '—')}/></Field>
-          <Field label="Número do frete"><input readOnly value={formatCode(invoice.freight || '—')}/></Field>
-          <Field label="Observações" wide><textarea readOnly rows={3} value={invoice.notes || 'Sem observações'}/></Field>
-        </div>)}
-        {receiptsToDisplay.map(receipt=>{
-          const detailsDelivery = data.shipments.find(record=>record.id===receipt.shipment);
-          const detailsMaterial = data.materials.find(record=>record.id===receipt.material);
-          const finalQuantity = <Field label="Quantidade final"><input readOnly value={`${fmt(receipt.converted)} ${detailsMaterial?.unit ?? ''}`.trim()}/></Field>;
-          const notes = detailsDelivery?.notes || 'Sem observações';
-          const registeredBy = <Field label="Registrado por"><input readOnly value={detailsDelivery?.author ?? receipt.author}/></Field>;
-          const details = <>
-            <div className="form-grid">
-              {!planningReceiptDetails&&<>
-                <Field label="Material"><input readOnly value={materialNameWithCodeAndUnit(detailsMaterial ?? receipt.material)}/></Field>
-                <Field label="Fornecedor"><input readOnly value={supplierNameWithCode(data,receipt.supplier)}/></Field>
-              </>}
-              <Field label="Quantidade na nota fiscal"><input readOnly value={planningReceiptDetails ? fmt(receipt.quantity) : `${fmt(receipt.quantity)} ${receipt.unit}`.trim()}/></Field>
-              {planningReceiptDetails ? <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(unit=>unit.value===receipt.unit)?.label ?? receipt.unit}/></Field> : finalQuantity}
-              <Field label="Número da nota fiscal"><input readOnly value={formatCode(receipt.nf || '—')}/></Field>
-              <Field label="Número do frete"><input readOnly value={formatCode(receipt.freight || '—')}/></Field>
-              <Field label="Entrega"><input readOnly value={dateLabel(receipt.date)}/></Field>
-              {kind==='receiptDetails'&&hasOperationalAccess(profile) ? <Field label="Carga separada">
-                <input readOnly value={detailsDelivery?.separateForZeroing ? 'Sim' : 'Não'}/>
-              </Field> : registeredBy}
-              {planningReceiptDetails ? finalQuantity : <Field label="Observações"><input readOnly value={notes} title={notes}/></Field>}
-              {planningReceiptDetails&&<Field label="Fator aplicado"><input readOnly value={receipt.operation==='identity' ? '× 1' : `${receipt.operation==='divide'?'÷':'×'} ${fmt(receipt.factor,8)}`}/></Field>}
-              {kind==='receiptDetails'&&hasOperationalAccess(profile)&&registeredBy}
-            </div>
-            <div className="allocation">
-              <div className="allocation-title"><h3>Pedidos relacionados</h3></div>
-              {receipt.allocations.map(allocation=>{
-                const entry=data.entries.find(record=>record.id===allocation.entry);
-                const orderDate=entry ? dateLabel(entry.date) : 'Pedido indisponível';
-                const unit=detailsMaterial?.unit ?? '';
-                return <div className="allocation-row" key={allocation.entry}>
-                  <div className="form-grid">
-                    <Field label="Pedido"><input readOnly value={`${orderDate} · ${fmt(allocation.balanceBefore)} ${unit}`.trim()}/></Field>
-                    <Field label="Quantidade"><input readOnly value={`${fmt(allocation.quantity)} ${unit}`.trim()}/></Field>
-                  </div>
-                  {planningReceiptDetails&&allocation.close&&<p className="info">Saldo encerrado</p>}
-                </div>;
-              })}
-            </div>
-          </>;
-          if (planningReceiptDetails) return <details className="planning-receipt-details" key={receipt.id}>
-            <summary>Recebido {`${fmt(receipt.converted)} ${detailsMaterial?.unit ?? ''}`.trim()} · DIA {dateLabel(receipt.date)}{receipt.nf && ` · NF ${formatCode(receipt.nf)}`}</summary>
-            <div className="planning-receipt-content">{details}</div>
-          </details>;
-          return <Fragment key={receipt.id}>{details}</Fragment>;
-        })}
+        {detailsRecord&&<MovementDetails data={data} profile={profile} record={detailsRecord}/>}
+        {kind==='historyDetails'&&(historyRecord ? <>
+          <Field label="Data e hora"><input readOnly value={dateTimeLabel(historyRecord.date)}/></Field>
+          <Field label="Responsável"><input readOnly value={historyRecord.author}/></Field>
+          <Field label="Tipo"><input readOnly value={historyRecord.category}/></Field>
+          <Field label="Alteração"><textarea readOnly rows={4} value={historyRecord.detail}/></Field>
+        </> : <p className="info">Registro indisponível.</p>)}
       </div>
       <div className="dialog-footer">
         {kind==='entryMonth'&&<output className="planning-total">{canSchedule

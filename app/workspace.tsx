@@ -7,7 +7,7 @@ import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, pendingDeliveryQuantities, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, dateTimeLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, pendingDeliveryQuantities, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
@@ -128,7 +128,6 @@ const receiptStatuses = {
 function quantityCell(quantity:number,unit?:string) {
   return <td><strong>{fmt(quantity)}</strong> <span className="muted">{unit}</span></td>;
 }
-const timeLabel = (iso:string) => new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
 const historyDayFormatter = new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short'});
 const normalizeSearch = (value:string) => value.trim().normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR');
 const emptyHistoryFilters = {date:'',author:'',category:''};
@@ -289,7 +288,8 @@ function RowActions({label,children}:{label:string;children:ReactNode}) {
       const {width,height} = menu.getBoundingClientRect();
       menu.style.left = Math.max(8,anchor.right-width)+'px';
       menu.style.top = Math.max(8,Math.min(anchor.bottom,window.innerHeight-height-8))+'px';
-      menu.querySelector<HTMLElement>('button:not(:disabled)')?.focus({preventScroll:true});
+      const firstAction = [...menu.querySelectorAll<HTMLButtonElement>('button:enabled')].find(button=>button.getClientRects().length>0);
+      firstAction?.focus({preventScroll:true});
     }}><Ellipsis size={18} aria-hidden="true"/></button>
     <div ref={popover} className="pop row-pop" popover="auto" onToggle={event=>setOpen(event.newState==='open')}
       onClickCapture={event=>{
@@ -595,9 +595,6 @@ export default function Workspace() {
   ];
   const overview = tab==='Dashboard';
   const planning = tab==='Programação';
-  const entriesWithReceipts = new Set(planning || (overview && showUnavailable)
-    ? data.receipts.flatMap(receipt=>receipt.allocations.map(allocation=>allocation.entry))
-    : []);
   const scheduledView = planning || overview;
   const pendingQuantities = scheduledView ? pendingDeliveryQuantities(data) : undefined;
   const movementQuery = normalizeSearch(movementSearch);
@@ -661,7 +658,6 @@ export default function Workspace() {
     const renderRow = ({entry:e,actual,label}:typeof ordered[number])=>{
         const material=materials.get(e.material);
         const balance = planningBalance(e,actual+(pendingQuantities?.get(e.id) ?? 0));
-        const hasReceipts = entriesWithReceipts.has(e.id);
         const invoiced = invoicedEntries.has(e.id);
         const urgent = getOrderType(e)==='urgent' && !invoiced;
         const linked = canPlan && hasPlanningLinks(planningData,e.id);
@@ -670,7 +666,6 @@ export default function Workspace() {
         const canEditEntry = canPlan && openEntry;
         const canRegisterDelivery = openEntry && balance>0 && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
         const canRegisterReceipt = openEntry && (planning || canPlan) && canReceive;
-        const canViewDetails = label==='Entregue' && hasReceipts;
         return <tr key={e.id} className={urgent?'urgent-planning-entry':undefined}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>
           <SupplierCell supplier={e.supplier} orderKinds={[getOrderType(e)]}/>
           {quantityCell(e.quantity,material?.unit)}
@@ -678,11 +673,8 @@ export default function Workspace() {
           {quantityCell(balance,material?.unit)}
           <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
-          {showUnavailable || canEditEntry || canRegisterDelivery || canRegisterReceipt || canViewDetails || invoiced || canDeleteEntry || (canPlan && e.canceled) ? <RowActions label="Ações da programação">
-            <ItemAction available={showUnavailable ? entriesWithReceipts.has(e.id) : canViewDetails} showUnavailable={showUnavailable}
-              reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</ItemAction>
-            <ItemAction available={invoiced} showUnavailable={showUnavailable}
-              reason="Nenhum faturamento registrado" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:e.id})}>Ver faturamento</ItemAction>
+          <RowActions label="Ações da programação">
+            <button type="button" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</button>
             <ItemAction available={canEditEntry} showUnavailable={showUnavailable}
               reason="Programação encerrada, concluída ou cancelada" onClick={()=>setOperation({kind:'entry',id:e.id})}>Editar programação</ItemAction>
             <ItemAction available={canRegisterDelivery} showUnavailable={showUnavailable}
@@ -695,7 +687,7 @@ export default function Workspace() {
               reason="O cancelamento exige uma programação em aberto e sem vínculos" onClick={()=>setOperation({kind:'cancel',id:e.id})}>Cancelar programação</ItemAction>
             <ItemAction available={canDeleteEntry} showUnavailable={showUnavailable} danger
               reason="A programação possui entregas ou recebimentos vinculados" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
-          </RowActions> : <td/>}
+          </RowActions>
         </tr>;
     };
     if (planning) return <PaginatedTable key={paginationKey}
@@ -818,18 +810,13 @@ export default function Workspace() {
               <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
                 <td>{formatCode(s.nf || blank)}</td><td>{formatCode(s.freight || blank)}</td>{quantityCell(s.quantity,s.unit)}
                 <td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
-                {showUnavailable || situation==='Aguardando' || situation==='Aprovado' || (canDeliver && allowed(profile,s)) ? <RowActions label="Ações da entrega">
-                  <ItemAction available={situation==='Aprovado'} showUnavailable={showUnavailable} reason="Nenhum recebimento vinculado" onClick={()=>{
-                    const receipt = data.receipts.find(record=>record.shipment===s.id);
-                    if (receipt) setOperation({kind:'receiptDetails',id:receipt.id});
-                  }}>Ver detalhes</ItemAction>
-                  <ItemAction available={situation==='Aguardando'} showUnavailable={showUnavailable}
-                    reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'planningInvoiceDetails',entryId:s.entry})}>Ver faturamento</ItemAction>
-                  <ItemAction available={situation==='Aguardando' && canDeliver} showUnavailable={showUnavailable}
+                <RowActions label="Ações da entrega">
+                  <button type="button" onClick={()=>setOperation({kind:'shipmentDetails',id:s.id})}>Ver detalhes</button>
+                  <ItemAction available={situation==='Aguardando' && canDeliver && allowed(profile,s)} showUnavailable={showUnavailable}
                     reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'shipment',id:s.id})}>Editar entrega</ItemAction>
-                  <ItemAction available={situation!=='Aprovado' && canDeliver} showUnavailable={showUnavailable} danger
+                  <ItemAction available={situation!=='Aprovado' && canDeliver && allowed(profile,s)} showUnavailable={showUnavailable} danger
                     reason="A entrega possui recebimento aprovado" onClick={()=>setOperation({kind:'deleteShipmentLogged',id:s.id})}>Excluir entrega</ItemAction>
-                </RowActions> : <td/>}
+                </RowActions>
               </tr>}/>
         </section>}
         {tab==='Recebidos'&& <section className="panel movement-panel">
@@ -848,7 +835,6 @@ export default function Workspace() {
               const movement = 'shipment' in row ? row.shipment : row.receipt;
               const awaiting = !r && row.situation==='Aguardando';
               const rejected = !r && row.situation==='Reprovado';
-              const canViewReceipt = Boolean(r);
               const orderKinds = 'shipment' in row ? [linkedOrderKind(row.shipment.entry)] :
                 [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
               return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
@@ -856,8 +842,9 @@ export default function Workspace() {
                 <td>{formatCode(movement.nf || blank)}</td><td>{formatCode(movement.freight || blank)}</td>
                 {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
-                {(r || canReceive) ? <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
-                  {(!r || showUnavailable) && <>
+                <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
+                  <button type="button" onClick={()=>setOperation({kind:r ? 'receiptDetails' : 'shipmentDetails',id:movement.id})}>Ver detalhes</button>
+                  {canReceive && (!r || showUnavailable) && <>
                     <ItemAction available={awaiting} showUnavailable={showUnavailable}
                       reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'receipt',shipmentId:movement.id})}>Aprovar entrega</ItemAction>
                     <ItemAction available={awaiting} showUnavailable={showUnavailable}
@@ -865,8 +852,6 @@ export default function Workspace() {
                     <ItemAction available={rejected} showUnavailable={showUnavailable}
                       reason="A entrega precisa estar reprovada" onClick={()=>setOperation({kind:'undoShipmentRejection',id:movement.id})}>Desfazer reprovação</ItemAction>
                   </>}
-                  <ItemAction available={canViewReceipt} showUnavailable={showUnavailable}
-                    reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'receiptDetails',id:r?.id})}>Ver detalhes</ItemAction>
                   {canReceive && <>
                     <ItemAction available={Boolean(r)} showUnavailable={showUnavailable}
                       reason="Nenhum recebimento registrado"
@@ -874,7 +859,7 @@ export default function Workspace() {
                     <ItemAction available={Boolean(r)} showUnavailable={showUnavailable} danger
                       reason="Nenhum recebimento registrado" onClick={()=>setOperation({kind:'deleteReceiptLogged',id:r?.id})}>Excluir recebido</ItemAction>
                   </>}
-                </RowActions> : <td/>}
+                </RowActions>
               </tr>;
             }}/>
         </section>}
@@ -1104,8 +1089,9 @@ export default function Workspace() {
             columns={['Data e hora','Responsável','Tipo','Alteração','Ações']}
             items={filteredHistory} preserveOrder
             renderRow={record=><tr key={record.id}>
-              <td>{timeLabel(record.date)}</td><td><strong>{record.author}</strong></td><td>{record.category}</td><td>{record.detail}</td>
-              <RowActions label={`Ações do registro de ${record.author} em ${timeLabel(record.date)}`}>
+              <td>{dateTimeLabel(record.date)}</td><td><strong>{record.author}</strong></td><td>{record.category}</td><td>{record.detail}</td>
+              <RowActions label={`Ações do registro de ${record.author} em ${dateTimeLabel(record.date)}`}>
+                <button type="button" className="history-details-action" onClick={()=>setOperation({kind:'historyDetails',id:record.id})}>Ver detalhes</button>
                 <button type="button" className="danger" onClick={()=>setOperation({kind:'clearHistory',historyIds:[record.id]})}>Excluir histórico</button>
               </RowActions>
             </tr>}/>

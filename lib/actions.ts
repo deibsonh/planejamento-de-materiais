@@ -352,6 +352,8 @@ export function apply(data:Data,profile:Profile,input:Input) {
         const balance = entry ? round(entry.quantity-received(data,entry.id)-(pendingQuantities.get(entry.id) ?? 0)) : 0;
         need(entry && same(entry,item) && !seen.has(entry.id) && (unchanged || (!entry.canceled && !entry.closed && balance>0)),
           'Selecione linhas distintas com saldo pendente para este fornecedor e material');
+        need(!close || !pendingQuantities.has(entry.id),
+          'Não é possível encerrar o saldo enquanto houver outra entrega pendente de aprovação neste pedido');
         seen.add(entry.id);
         need(!approvedDelivery || unchanged || close || amount <= balance,
           'Distribua o excedente entre outros pedidos ou confirme o encerramento com excedente');

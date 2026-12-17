@@ -220,6 +220,9 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
 @container movement (max-width:660px){
   .registered-deliveries-table :is(th,td):nth-child(3){display:none}
 }
+@container movement (max-width:620px){
+  .dashboard-deliveries-table :is(th,td):nth-last-child(2){display:none}
+}
 @container movement (max-width:480px){
   .planning-month-table :is(th,td):nth-child(8),
   .registered-deliveries-table :is(th,td):nth-last-child(2){display:none}
@@ -228,7 +231,14 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
 }
 .movement-table .material-icon{flex-shrink:0}
 .movement-table .material-cell > div{min-width:0;text-align:left}
+.history-table{container:history / inline-size}
 .history-table .data-table{--table-min-width:620px}
+.history-table .history-details-action{display:none}
+@container history (max-width:660px){
+  .history-table .data-table{--table-min-width:0px}
+  .history-table .data-table :is(th,td):is(:nth-child(2),:nth-child(4)){display:none}
+  .history-table .history-details-action{display:flex}
+}
 :is(.movement-filters,.history-filters) input[type=search]{font:inherit;font-size:12px;width:100%;min-height:36px;padding:7px 9px;border:1px solid var(--control-border);border-radius:7px;background:var(--paper);color:var(--ink)}
 .filter-field{position:relative;display:inline-flex;max-width:100%;min-width:0}
 .filter-field>svg{position:absolute;inset-inline-start:9px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
@@ -491,11 +501,12 @@ label:has(:is(input,select,textarea):disabled){cursor:not-allowed}
 .allocation-row{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:9px}
 .allocation-grid:has(>.icon-button){grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
 .allocation-grid>.icon-button{align-self:end}
+.allocation-notice{grid-column:1/span 2;margin-top:0}
 .allocation-close{grid-column:2}
 @media(max-width:480px){
   .planning-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dialog .form-grid{grid-template-columns:minmax(0,1fr)}
-  .dialog .allocation-close{grid-column:1}
+  .dialog .allocation-close,.dialog .allocation-notice{grid-column:1}
   .dialog .allocation-grid>.icon-button{justify-self:end}
   .form-content input[type=date]{min-width:0}
 }
