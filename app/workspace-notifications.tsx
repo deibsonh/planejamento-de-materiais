@@ -216,7 +216,7 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
     </ul>}
     {data && data.pageCount>1 && <nav className="catalog-pagination" aria-label="Paginação de notificações">
       <PaginationButton direction="previous" disabled={data.page===1 || pending} onClick={()=>selectPage(data.page-1)}/>
-      <span>{data.page} de {data.pageCount}</span>
+      <span><span className="pagination-page-label">Página </span>{data.page} de {data.pageCount}</span>
       <PaginationButton direction="next" disabled={data.page===data.pageCount || pending} onClick={()=>selectPage(data.page+1)}/>
     </nav>}
   </section>;

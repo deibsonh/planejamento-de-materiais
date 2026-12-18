@@ -373,21 +373,24 @@ td.empty{text-align:center;color:var(--muted);padding:34px 12px}
   .catalog-material-links :is(th,td):nth-child(2){padding-left:16px;text-align:left}
 }
 .catalog-pagination{
-  display:grid;grid-template-columns:minmax(0,84px) minmax(0,108px) minmax(0,84px);
+  display:grid;grid-template-columns:minmax(0,84px) max-content minmax(0,84px);
   align-items:center;justify-content:center;gap:8px;padding:10px 14px;
   border-top:1px solid var(--line);border-radius:0 0 11px 11px;background:var(--paper);
   color:var(--muted);font-size:12px;text-align:center
 }
-.adjustable-pagination{grid-template-columns:minmax(0,84px) minmax(0,108px) minmax(0,84px) auto}
+.adjustable-pagination{grid-template-columns:minmax(0,84px) max-content minmax(0,84px) auto}
 .adjustable-pagination label{display:flex;align-items:center;justify-content:center;gap:6px;margin-inline-start:8px}
 .adjustable-pagination select{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--control-border);border-radius:7px;min-height:36px;padding:0 7px}
 .pagination-button>svg{display:none}
+@media(width < 425px){
+  .pagination-page-label{display:none}
+}
 @media(max-width:580px){
-  .catalog-pagination,.adjustable-pagination{grid-template-columns:36px minmax(0,108px) 36px}
+  .catalog-pagination,.adjustable-pagination{grid-template-columns:36px max-content 36px}
   .pagination-button{padding:0}
   .pagination-button>span{display:none}
   .pagination-button>svg{display:block}
-  .adjustable-pagination{grid-template-columns:36px minmax(0,108px) 36px auto;padding-inline:8px}
+  .adjustable-pagination{grid-template-columns:36px max-content 36px auto;padding-inline:8px}
   .adjustable-pagination label{margin:0}
 }
 .profiles-table{container:profiles / inline-size}

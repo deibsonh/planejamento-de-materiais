@@ -255,9 +255,9 @@ function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,preserveOrd
     </Table>
     <nav className={adjustable?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
       <PaginationButton direction="previous" disabled={page===1} onClick={()=>setPage(page-1)}/>
-      <span aria-live="polite">{page} de {pageCount}</span>
+      <span aria-live="polite"><span className="pagination-page-label">Página </span>{page} de {pageCount}</span>
       <PaginationButton direction="next" disabled={page===pageCount} onClick={()=>setPage(page+1)}/>
-      {adjustable&&<label><span>Itens</span> <select aria-label="Itens por página" value={pageSize} onChange={event=>{
+      {adjustable&&<label><span>Itens<span className="pagination-page-label"> por página</span></span> <select aria-label="Itens por página" value={pageSize} onChange={event=>{
         setPage(1);
         (onPageSizeChange ?? setLocalPageSize)(Number(event.target.value));
       }}>{(pageSizeOptions ?? planningPageSizes).map(size=><option key={size}>{size}</option>)}</select></label>}
