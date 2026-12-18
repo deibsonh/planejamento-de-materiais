@@ -216,7 +216,7 @@ export function NotificationInbox({data,error,selectPage,refresh,onOpen}:ReturnT
     </ul>}
     {data && data.pageCount>1 && <nav className="catalog-pagination" aria-label="Paginação de notificações">
       <PaginationButton direction="previous" disabled={data.page===1 || pending} onClick={()=>selectPage(data.page-1)}/>
-      <span>Página {data.page} de {data.pageCount}</span>
+      <span>{data.page} de {data.pageCount}</span>
       <PaginationButton direction="next" disabled={data.page===data.pageCount || pending} onClick={()=>selectPage(data.page+1)}/>
     </nav>}
   </section>;
@@ -261,7 +261,7 @@ export function DeleteIssuedNotifications({onDeleted}:{onDeleted:(count:number)=
   }
 
   return <>
-    <button className="button primary delete-issued-button" type="button" onClick={()=>{setError('');dialog.current?.showModal();}}>
+    <button className="button primary full-width-mobile-button" type="button" onClick={()=>{setError('');dialog.current?.showModal();}}>
       <Trash2 size={16} aria-hidden="true"/> Excluir notificações emitidas
     </button>
     <dialog className="dialog" ref={dialog} aria-labelledby="delete-issued-title" aria-describedby="delete-issued-description"

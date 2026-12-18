@@ -182,7 +182,6 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
     if (!row || !table || !scroller) return;
     const labels = [...row.querySelectorAll<HTMLSpanElement>('.column-label')];
     if (labels.length<2) return;
-    const edgePadding = 16;
     const allowBodyWrapping = table.classList.contains('registered-deliveries-table');
     const measureBody = table.classList.contains('movement-table') && !empty && !allowBodyWrapping;
     const distributeColumns = () => {
@@ -191,15 +190,12 @@ function Table({columns,children,empty,emptyLabel='Nenhuma programação para os
       if (gapCount<1) return;
       setVisibleColumnCount(visibleLabels.length===labels.length ? undefined : visibleLabels.length);
       const cells = visibleLabels.map(label=>label.parentElement!);
-      if (table.classList.contains('dashboard-deliveries-table') && visibleLabels.length===3) {
-        table.style.removeProperty('--table-label-min-width');
-        cells.forEach(cell=>cell.style.removeProperty('width'));
-        return;
-      }
+      const compactDashboard = table.classList.contains('dashboard-deliveries-table') && visibleLabels.length===3;
+      const edgePadding = compactDashboard ? 6 : 16;
       const widths = visibleLabels.map(label=>label.getBoundingClientRect().width);
       const occupied = widths.reduce((total,width)=>total+width,2*edgePadding);
-      let minimumGap = allowBodyWrapping ? 26 : 32;
-      if (measureBody) {
+      let minimumGap = compactDashboard ? 12 : allowBodyWrapping ? 26 : 32;
+      if (measureBody && !compactDashboard) {
         // Measure the narrowest layout that fits the cell contents without splitting words.
         table.style.tableLayout = 'auto';
         table.style.width = 'min-content';
@@ -259,9 +255,9 @@ function PaginatedTable<T>({label,columns,items,emptyLabel,renderRow,preserveOrd
     </Table>
     <nav className={adjustable?'catalog-pagination adjustable-pagination':'catalog-pagination'} aria-label={`Paginação de ${label}`}>
       <PaginationButton direction="previous" disabled={page===1} onClick={()=>setPage(page-1)}/>
-      <span aria-live="polite">Página {page} de {pageCount}</span>
+      <span aria-live="polite">{page} de {pageCount}</span>
       <PaginationButton direction="next" disabled={page===pageCount} onClick={()=>setPage(page+1)}/>
-      {adjustable&&<label><span>Itens<span className="pagination-size-suffix"> por página</span></span> <select aria-label="Itens por página" value={pageSize} onChange={event=>{
+      {adjustable&&<label><span>Itens</span> <select aria-label="Itens por página" value={pageSize} onChange={event=>{
         setPage(1);
         (onPageSizeChange ?? setLocalPageSize)(Number(event.target.value));
       }}>{(pageSizeOptions ?? planningPageSizes).map(size=><option key={size}>{size}</option>)}</select></label>}
@@ -775,7 +771,7 @@ export default function Workspace() {
                 description:count===0?'Nenhuma notificação emitida corresponde às datas selecionadas'
                   : count===1?'1 notificação foi excluída':`${count} notificações foram excluídas`});
             }}/>}
-            {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
+            {tab==='Perfis' && canViewTab(tab,state) && <button className="button primary full-width-mobile-button" onClick={()=>setOperation({kind:'profile'})}><Plus size={17}/> Novo perfil</button>}
           </div>}
         </div>
         {tab==='Notificações' && canSendNotifications && <NotificationComposer key={profile.email}
