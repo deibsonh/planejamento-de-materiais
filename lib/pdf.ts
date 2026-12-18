@@ -101,7 +101,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
   const padding = Math.min(2, colWidth / 8);
   const positions = columns.map((_, index) => left + dateWidth + index * colWidth);
   const gridLine = (x1: number, y1: number, x2: number, y2: number) =>
-    painter.line(x1, y1, x2, y2, '#dcdde0', 0.14);
+    painter.line(x1, y1, x2, y2, '#dcdde0', 0.2);
   const text = (value: string, x: number, y: number, color: string, centered = false) =>
     painter.text(value, x, y, color, centered);
   const rowWeights = values.map(row => Math.max(1, ...row.map(lines => lines.length)));
@@ -135,6 +135,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
     centered(formatCode(material.id), index, 29.4, 8, '#f0f1f2');
   });
 
+  const rowEdges = [bodyTop];
   let y = bodyTop;
   days.forEach((day, index) => {
     const height = rowHeight * rowWeights[index];
@@ -155,7 +156,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
       text(abbreviate(doc, line, colWidth - 2 * padding), positions[column] + padding, baseline, color);
     }));
     y += height;
-    gridLine(left, y, left + width, y);
+    rowEdges.push(y);
   });
 
   if (totalLabels) {
@@ -166,8 +167,9 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
       if (quantity) centered(quantity, index, y + 4.6, 9, '#25262b');
     });
     y += totalRowHeight;
-    gridLine(left, y, left + width, y);
+    rowEdges.push(y);
   }
+  rowEdges.forEach(edge => gridLine(left, edge, left + width, edge));
   [left, ...positions, left + width].forEach(x => gridLine(x, bodyTop, x, y));
 
   if (holidayLabels) {

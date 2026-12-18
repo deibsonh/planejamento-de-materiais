@@ -436,13 +436,13 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(!data.suppliers.some(s=>s!==key && s.toLowerCase()===name.toLowerCase()),'Fornecedor já cadastrado');
       const previous = getSupplierDetails(data,key);
       const details:SupplierDetails = {
-        code:supplierDetail(input,'code','o código',previous),
+        code:required(input,'code','o código do fornecedor'),
         responsible:supplierDetail(input,'responsible','o nome do responsável',previous),
         email:supplierDetail(input,'email','o e-mail',previous),
         contact:supplierDetail(input,'contact','o contato',previous)
       };
       const code = details.code.toLowerCase();
-      need(!code || !data.suppliers.some(s=>s!==key && getSupplierDetails(data,s)?.code.toLowerCase()===code),'Já existe um fornecedor com esse código');
+      need(!data.suppliers.some(s=>s!==key && getSupplierDetails(data,s)?.code.toLowerCase()===code),'Já existe um fornecedor com esse código');
       need(!details.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email),'Informe um e-mail válido');
       if (key) {
         renameReferences(data,'supplier',key,name);

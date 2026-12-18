@@ -97,7 +97,7 @@ function GroupedInput({code=false,maxDigits,onValueChange,placeholder='0,000',..
   }}/>;
 }
 function CodeInput({initial='',name='code',placeholder='Informe o código'}:{initial?:string;name?:string;placeholder?:string}) {
-  return <GroupedInput code name={name} defaultValue={formatCode(initial)} placeholder={placeholder} autoComplete="off"/>;
+  return <GroupedInput code required name={name} defaultValue={formatCode(initial)} placeholder={placeholder} autoComplete="off"/>;
 }
 function submittedCode(value:string,previous='') {
   const code = value.trim();

@@ -1,7 +1,7 @@
 import { canManageOperation, canManageReportGroups, getMonthlySchedule, getPdfMaterials, scopePlanningData } from '@/lib/model';
 import { createMonthlyCsv, createMonthlyPdf, createMonthlyPng } from '@/lib/pdf';
 import { createReportPdf, createReportPng } from '@/lib/report-render';
-import { buildReport, createReportCsv, reportAttachment, REPORTS, type ReportType } from '@/lib/reports';
+import { buildReport, MissingReportCodeError, createReportCsv, reportAttachment, REPORTS, type ReportType } from '@/lib/reports';
 import { identify, load } from '@/lib/server';
 
 export const runtime = 'nodejs';
@@ -56,6 +56,7 @@ export async function GET(request: Request) {
       'Cache-Control': 'no-store'
     }});
   } catch (error) {
+    if (error instanceof MissingReportCodeError) return new Response(error.message, {status: 422});
     console.error(error);
     return new Response('Não foi possível exportar o relatório', {status: 500});
   }
