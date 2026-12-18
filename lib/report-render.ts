@@ -37,7 +37,7 @@ type TableRow = {cells: string[][]; lineCount: number; stripe: boolean; bold: bo
 
 const titleStyle: TextStyle = { size: 17, color: colors.ink, bold: true };
 const subtitleStyle: TextStyle = { size: 9, color: colors.muted };
-const headerStyle: TextStyle = { size: 8, color: colors.white, bold: true };
+const headerStyle: TextStyle = { size: 10, color: colors.white, bold: true };
 const cellStyle: TextStyle = { size: 10, color: colors.ink };
 const titleLineHeight = 20;
 const headingLineHeight = 11;
@@ -81,6 +81,12 @@ function tableLayout(table: Report, doc: jsPDF) {
     const min = Math.min(minimum, minimumLimit) + 2;
     return { min, flex: Math.max(0, Math.min(preferred, preferredLimit) - min) + 20 };
   });
+  if (table.equalNumericWidths) {
+    const numeric = widths.filter((_, index) => table.columns[index].numeric);
+    const min = Math.max(...numeric.map(width => width.min));
+    const flex = Math.max(...numeric.map(width => width.flex));
+    for (const width of numeric) Object.assign(width, {min, flex});
+  }
   const contentWidth = tableWidth - 2 * cellPadding * widths.length;
   const minimumWidth = widths.reduce((sum, width) => sum + width.min, 0);
   const flexWidth = widths.reduce((sum, width) => sum + width.flex, 0);

@@ -1,9 +1,9 @@
 import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
 import { drawHolidayBand, holidayBadge, holidayBandHeight } from './calendar-holidays';
-import { REPORTS, serializeReportCsv } from './reports';
+import { REPORTS, reportDays, serializeReportCsv } from './reports';
 import { xmlText } from './report-render';
-import { calendarDays, dateLabel, fmt, formatCode, monthLabel, type MonthlySchedule } from './model';
+import { dateLabel, fmt, formatCode, monthLabel, type MonthlySchedule } from './model';
 
 function abbreviate(doc: jsPDF, text: string, width: number) {
   if (doc.getTextWidth(text) <= width) return text;
@@ -15,7 +15,7 @@ function abbreviate(doc: jsPDF, text: string, width: number) {
 function monthlyCalendar({month, holidays: holidayDates, entries, materials, groupName}: MonthlySchedule) {
   const title = REPORTS.mensal.title;
   const subtitle = [monthLabel(month), groupName].filter(Boolean).join(' · ');
-  const days = calendarDays(month);
+  const days = reportDays(month);
   const holidays = new Set(holidayDates);
   const columns = materials.length ? materials : [{ id: '', name: '', unit: '' }];
   const units = columns.map(material => material.unit.toUpperCase().replaceAll('³', '3'));

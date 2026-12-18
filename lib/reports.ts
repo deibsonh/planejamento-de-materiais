@@ -35,6 +35,7 @@ export function reportAttachment(type: ReportType, month: string, format: string
 }
 type ReportCell = string | number;
 export type Report = {
+  equalNumericWidths?: boolean;
   columns: {label: string; numeric?: boolean}[];
   rows: ReportCell[][];
   title: string;
@@ -109,10 +110,11 @@ function materialsReport(data: PlanningData, month: string, entries: Entry[], qu
   rows.sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'pt-BR') || String(a[0]).localeCompare(String(b[0]), 'pt-BR'));
   return {
     title: REPORTS.materiais.title,
+    equalNumericWidths: true,
     subtitle: monthLabel(month),
     columns: [
       {label: 'Código'}, {label: 'Material'}, {label: 'Unidade'}, {label: 'Programado', numeric: true},
-      {label: 'Recebido no mês', numeric: true}, {label: 'Pendente na programação', numeric: true}
+      {label: 'Recebido', numeric: true}, {label: 'Pendente', numeric: true}
     ],
     rows
   };
@@ -140,7 +142,7 @@ function trackingReport(data: PlanningData, month: string, entries: Entry[], qua
 
 function orderProgressReport(data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
   const catalog = new Map((group?.materials ?? data.materials).map(material => [material.id, material]));
-  const days = new Map(calendarDays(month).map(day => [day.iso, day.label]));
+  const days = new Map(reportDays(month).map(day => [day.iso, day.label]));
   const receiptsByEntry = new Map<string, {quantity: number; dates: Set<string>}>();
   for (const receipt of data.receipts) {
     for (const allocation of receipt.allocations) {
@@ -273,11 +275,12 @@ function zeroingReport(data: PlanningData, month: string, materialIds?: Set<stri
   };
 }
 
-function orderGroupRows(report: Report, materials: PlanningData['materials'], pageSize: number) {
+function orderGroupRows(report: Report, materials: PlanningData['materials'], pageSize?: number) {
   const order = new Map(materials.map((material,index) => [material.id,index]));
   const code = report.columns.findIndex(column => column.label === 'Código');
   const rank = (row: ReportCell[]) => order.get(String(row[code])) ?? -1;
   report.rows.sort((a,b) => rank(a)-rank(b));
+  if (!pageSize) return;
   const breaks = new Set<number>();
   let previousBatch = -1;
   report.rows.forEach((row,index) => {
@@ -309,7 +312,7 @@ export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningD
   const report = type === 'zeramento' ? zeroingReport(data, month, materialIds) : buildPlanningReport(type, data, month, materialIds);
   if (group) {
     report.subtitle += ' · ' + group.groupName;
-    orderGroupRows(report,group.materials,group.materialsPerPage);
+    orderGroupRows(report, group.materials, type === 'materiais' ? undefined : group.materialsPerPage);
   }
   formatMaterialCodes(report);
   return report;
@@ -339,4 +342,8 @@ export function createReportCsv(report: Report) {
 
 export function serializeReportCsv(records: ReportCell[][]) {
   return '\uFEFF' + records.map(row => row.map(csvCell).join(';')).join('\r\n') + '\r\n';
+}
+
+export function reportDays(month: string) {
+  return calendarDays(month).map(day => ({...day, label: day.label.replace(/-feira$/, '')}));
 }
