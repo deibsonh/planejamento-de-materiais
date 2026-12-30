@@ -1,9 +1,9 @@
 import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
 import { drawHolidayBand, holidayBadge, holidayBandHeight } from './calendar-holidays';
-import { REPORTS, serializeReportCsv } from './reports';
+import { REPORTS, reportDays, serializeReportCsv } from './reports';
 import { xmlText } from './report-render';
-import { calendarDays, dateLabel, fmt, formatCode, monthLabel, type MonthlySchedule } from './model';
+import { dateLabel, fmt, formatCode, monthLabel, type MonthlySchedule } from './model';
 
 function abbreviate(doc: jsPDF, text: string, width: number) {
   if (doc.getTextWidth(text) <= width) return text;
@@ -15,7 +15,7 @@ function abbreviate(doc: jsPDF, text: string, width: number) {
 function monthlyCalendar({month, holidays: holidayDates, entries, materials, groupName}: MonthlySchedule) {
   const title = REPORTS.mensal.title;
   const subtitle = [monthLabel(month), groupName].filter(Boolean).join(' · ');
-  const days = calendarDays(month);
+  const days = reportDays(month);
   const holidays = new Set(holidayDates);
   const columns = materials.length ? materials : [{ id: '', name: '', unit: '' }];
   const units = columns.map(material => material.unit.toUpperCase().replaceAll('³', '3'));
@@ -101,7 +101,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
   const padding = Math.min(2, colWidth / 8);
   const positions = columns.map((_, index) => left + dateWidth + index * colWidth);
   const gridLine = (x1: number, y1: number, x2: number, y2: number) =>
-    painter.line(x1, y1, x2, y2, '#dcdde0', 0.14);
+    painter.line(x1, y1, x2, y2, '#dcdde0', 0.2);
   const text = (value: string, x: number, y: number, color: string, centered = false) =>
     painter.text(value, x, y, color, centered);
   const rowWeights = values.map(row => Math.max(1, ...row.map(lines => lines.length)));
@@ -135,6 +135,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
     centered(formatCode(material.id), index, 29.4, 8, '#f0f1f2');
   });
 
+  const rowEdges = [bodyTop];
   let y = bodyTop;
   days.forEach((day, index) => {
     const height = rowHeight * rowWeights[index];
@@ -155,7 +156,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
       text(abbreviate(doc, line, colWidth - 2 * padding), positions[column] + padding, baseline, color);
     }));
     y += height;
-    gridLine(left, y, left + width, y);
+    rowEdges.push(y);
   });
 
   if (totalLabels) {
@@ -166,8 +167,9 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
       if (quantity) centered(quantity, index, y + 4.6, 9, '#25262b');
     });
     y += totalRowHeight;
-    gridLine(left, y, left + width, y);
+    rowEdges.push(y);
   }
+  rowEdges.forEach(edge => gridLine(left, edge, left + width, edge));
   [left, ...positions, left + width].forEach(x => gridLine(x, bodyTop, x, y));
 
   if (holidayLabels) {

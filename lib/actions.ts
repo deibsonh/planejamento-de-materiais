@@ -24,17 +24,20 @@ function readMovementNumbers(data:Data,input:Input,supplier:string,shipmentId?:s
   };
   const nf = read('nf');
   const freight = read('freight');
+  validateMovementNumbers(data,supplier,{nf,freight},shipmentId);
+  return {nf,freight};
+}
+function validateMovementNumbers(data:Data,supplier:string,{nf,freight}:Pick<Shipment,'nf'|'freight'>,shipmentId?:string) {
   const key = (number:string) => number.trim().replace(/^(\d{1,3}(?:\.\d{3})+)$/, grouped=>grouped.replaceAll('.',''))
     .replace(/^0+(?=\d)/,'');
   const records = [
-    ...data.shipments.filter(record=>record.supplier===supplier && record.id!==shipmentId),
+    ...data.shipments.filter(record=>!record.rejected && record.supplier===supplier && record.id!==shipmentId),
     ...data.receipts.filter(record=>record.supplier===supplier && record.shipment!==shipmentId)
   ];
   const invoiceKey = key(nf);
   const freightKey = key(freight);
   need(!nf || !records.some(record=>key(record.nf)===invoiceKey),'Já existe uma nota fiscal com esse número para este fornecedor');
   need(!freight || !records.some(record=>key(record.freight)===freightKey),'Já existe um frete com esse número para este fornecedor');
-  return {nf,freight};
 }
 function required(input:Input,key:string,label:string) {
   const result = requiredText.safeParse(input[key]);
@@ -168,6 +171,7 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const previous = data.entries.find(e => e.id === value(input,'id'));
       need(!value(input,'id') || previous,'Linha da programação não encontrada');
       need(!previous?.canceled && !previous?.closed,'Linha encerrada ou cancelada');
+      need(!previous || !hasPlanningLinks(data,previous.id),'A programação possui entregas ou recebimentos vinculados');
       need(supplierMaterialAvailable(data,item,previous),'Vincule o material ao fornecedor em Cadastros');
       const orderType = readOrderType(input,previous);
       const quantity = round(number(input,'quantity'));
@@ -176,13 +180,6 @@ export function apply(data:Data,profile:Profile,input:Input) {
       const retainsDelivery = previous?.date===plannedDate && same(previous,item) && quantity<=previous.quantity;
       if (!retainsDelivery) requireProductionDay(data,plannedDate);
       if (previous) {
-        const actual = received(data,previous.id);
-        const committed = round(actual+(pendingDeliveryQuantities(data).get(previous.id) ?? 0));
-        need(actual < previous.quantity,'Não é possível editar uma programação concluída');
-        need(same(previous,item) || !data.shipments.some(shipment=>shipment.entry===previous.id),
-          'Mantenha fornecedor e material da programação vinculada à entrega');
-        need(!actual || (same(previous,item) && quantity >= actual),'A programação deve preservar as baixas já registradas');
-        need(quantity>=Math.min(previous.quantity,committed),'A programação deve preservar o saldo comprometido pelas entregas registradas');
         log = `Alterou ${formatCode(previous.material)} / ${previous.supplier}: ${previous.date} · ${previous.quantity} · ${orderTypes[getOrderType(previous)]} → ${formatCode(item.material)} / ${item.supplier}: ${plannedDate} · ${quantity} · ${orderTypes[orderType]}`;
         Object.assign(previous,{...item,date:plannedDate,quantity,orderType});
       } else {
@@ -301,8 +298,14 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(rejecting ? !shipment.rejected : shipment.rejected,
         rejecting ? 'Esta entrega já foi reprovada' : 'Esta entrega não está reprovada');
       need(!data.receipts.some(record=>record.shipment===shipment.id),'Esta entrega já possui um recebimento registrado');
+      if (!rejecting) validateMovementNumbers(data,shipment.supplier,shipment,shipment.id);
       shipment.rejected = rejecting;
-      if (rejecting) notifyDeliveryDecision(data,profile,shipment,'deliveryRejected');
+      if (rejecting) {
+        shipment.rejectedBy = author;
+        notifyDeliveryDecision(data,profile,shipment,'deliveryRejected');
+      } else {
+        delete shipment.rejectedBy;
+      }
       log = `${rejecting?'Reprovou a entrega':'Desfez a reprovação da entrega'} de ${shipment.supplier} · ${shipment.date}`;
       break;
     }
@@ -436,13 +439,13 @@ export function apply(data:Data,profile:Profile,input:Input) {
       need(!data.suppliers.some(s=>s!==key && s.toLowerCase()===name.toLowerCase()),'Fornecedor já cadastrado');
       const previous = getSupplierDetails(data,key);
       const details:SupplierDetails = {
-        code:supplierDetail(input,'code','o código',previous),
+        code:required(input,'code','o código do fornecedor'),
         responsible:supplierDetail(input,'responsible','o nome do responsável',previous),
         email:supplierDetail(input,'email','o e-mail',previous),
         contact:supplierDetail(input,'contact','o contato',previous)
       };
       const code = details.code.toLowerCase();
-      need(!code || !data.suppliers.some(s=>s!==key && getSupplierDetails(data,s)?.code.toLowerCase()===code),'Já existe um fornecedor com esse código');
+      need(!data.suppliers.some(s=>s!==key && getSupplierDetails(data,s)?.code.toLowerCase()===code),'Já existe um fornecedor com esse código');
       need(!details.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email),'Informe um e-mail válido');
       if (key) {
         renameReferences(data,'supplier',key,name);

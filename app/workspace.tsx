@@ -163,8 +163,9 @@ function MaterialCell({code,material}:{code:string;material?:PlanningData['mater
   const formattedCode = formatCode(code);
   return <td><div className="material-cell"><MaterialIcon type={material?.type}/><div><strong>{material?.name || formattedCode}</strong>{material?.name&&<small>{formattedCode}</small>}</div></div></td>;
 }
-function SupplierCell({supplier,orderKinds}:{supplier:string;orderKinds:OrderType[]}) {
+function SupplierCell({supplier,orderKinds=[],code}:{supplier:string;orderKinds?:OrderType[];code?:string}) {
   return <td className="supplier-cell"><strong>{supplier}</strong>
+    {code && <small>{formatCode(code)}</small>}
     {orderKinds.length>0 && <small>{orderKinds.map(kind=>`Pedido ${orderTypes[kind].toLowerCase()}`).join(' · ')}</small>}
   </td>;
 }
@@ -366,8 +367,12 @@ export default function Workspace() {
   const [selectedReportType,setSelectedReportType] = useState<ReportType>('mensal');
   const [today,setToday] = useState(currentPlanningDay);
   const [movementSearch,setMovementSearch] = useState('');
+  const [dashboardSearch,setDashboardSearch] = useState('');
   const [planningPageSize,setPlanningPageSize] = useState(10);
-  const [statusFilter,setStatusFilter] = useState(()=>defaultStatusFilter(tab));
+  const planningStatusFilter = useState<string>();
+  const deliveryStatusFilter = useState<string>();
+  const [selectedStatus,setStatusFilter] = tab==='Programação' ? planningStatusFilter : deliveryStatusFilter;
+  const statusFilter = selectedStatus ?? (movementSearch.trim() ? '' : defaultStatusFilter(tab));
   const [historyFilters,setHistoryFilters] = useState(emptyHistoryFilters);
   const [operation,setOperation] = useState<Operation|null>(null);
   const [toast,setToast] = useState<ToastMessage|null>(null);
@@ -377,8 +382,7 @@ export default function Workspace() {
   const notifications = useNotificationInbox(state?.data && canViewTab('Caixa de entrada',state) ? state.profile?.email : undefined,tab==='Caixa de entrada');
   const recoveryDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
-    setMovementSearch('');
-    setStatusFilter(defaultStatusFilter(tab));
+    setDashboardSearch('');
     setOperation(null);
     setMobile(false);
   },[tab,catalogPage]);
@@ -598,17 +602,35 @@ export default function Workspace() {
   const planning = tab==='Programação';
   const scheduledView = planning || overview;
   const pendingQuantities = scheduledView ? pendingDeliveryQuantities(data) : undefined;
-  const movementQuery = normalizeSearch(movementSearch);
-  const matchingScope = (record:{supplier:string;material:string}) => {
-    return !movementQuery || [
-      materials.get(record.material)?.name ?? '',
-      record.material,
-      formatCode(record.material),
-      record.supplier
-    ].some(value=>normalizeSearch(value).includes(movementQuery));
+  const movementQuery = normalizeSearch(overview ? dashboardSearch : movementSearch);
+  const invoices = planningInvoices(data.shipments,data.receipts);
+  const searchTerms = overview ? [movementQuery] : movementQuery.split(/\s+/);
+  type SearchDocument = {nf:string;freight:string};
+  const documentsByEntry = new Map<string,SearchDocument[]>();
+  if (planning && movementQuery) {
+    for (const invoice of invoices) {
+      const documents = documentsByEntry.get(invoice.entry);
+      if (documents) documents.push(invoice);
+      else documentsByEntry.set(invoice.entry,[invoice]);
+    }
+  }
+  const matchesSearch = (record:{supplier:string;material:string},documents:SearchDocument[] = []) => {
+    if (!movementQuery) return true;
+    const fields = [
+      materials.get(record.material)?.name ?? '', record.material,
+      record.supplier, getSupplierDetails(data,record.supplier)?.code ?? ''
+    ].map(normalizeSearch);
+    const contains = (field:string,term:string) => field.includes(term) ||
+      (/^\d+(?:\.\d+)*$/.test(term) && field.replaceAll('.','').includes(term.replaceAll('.','')));
+    const remaining = searchTerms.filter(term=>!fields.some(field=>contains(field,term)));
+    // A NF e o frete devem pertencer à mesma entrega.
+    return !remaining.length || documents.some(({nf,freight})=>{
+      const numbers = [nf || '',freight || ''].map(normalizeSearch);
+      return remaining.every(term=>numbers.some(number=>contains(number,term)));
+    });
   };
   const scheduledEntries = overview ? data.entries.filter(entry=>entry.date===today && allowed(profile,entry)) : selectedMonth;
-  const ordered = scheduledView ? scheduledEntries.filter(matchingScope)
+  const ordered = scheduledView ? scheduledEntries.filter(entry=>matchesSearch(entry,documentsByEntry.get(entry.id)))
     .map(entry=>({entry,actual:received(data,entry.id)}))
     .map(row=>({...row,label:planningStatus(row.entry,row.actual,today)}))
     .filter(({label})=>overview || !statusFilter ||
@@ -620,7 +642,9 @@ export default function Workspace() {
   const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
   const entriesById = new Map(tab==='Entregas' || tab==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
   const linkedOrderKind = (entryId:string) => getOrderType(entriesById.get(entryId));
-  const deliveryRows = tab==='Entregas' ? shipments.filter(matchingScope).reverse().map(shipment=>({
+  const matchesMovement = (record:{supplier:string;material:string;nf:string;freight:string}) =>
+    matchesSearch(record,[record]);
+  const deliveryRows = tab==='Entregas' ? shipments.filter(matchesMovement).reverse().map(shipment=>({
     shipment, situation:shipmentSituation(shipment)
   })).filter(row=>!statusFilter || row.situation===statusFilter) : [];
   const shipmentOrder = new Map(tab==='Recebidos' ? data.shipments.map((shipment,index)=>[shipment.id,{
@@ -633,14 +657,15 @@ export default function Workspace() {
     ...receipts.slice().reverse().map(receipt=>({
       receipt, date:receipt.date, situation:'Aprovado' as const, order:shipmentOrder.get(receipt.shipment)!
     }))
-  ].filter(row=>matchingScope('receipt' in row ? row.receipt : row.shipment) && (!statusFilter || row.situation===statusFilter))
+  ].filter(row=>matchesMovement('receipt' in row ? row.receipt : row.shipment) && (!statusFilter || row.situation===statusFilter))
     .sort((a,b)=>b.order.registeredAt.localeCompare(a.order.registeredAt) || b.order.index-a.order.index) : [];
   const paginationKey = JSON.stringify([month,movementQuery,statusFilter]);
   const toolbar = () => {
+    const searchLabel = overview ? 'Buscar material ou fornecedor' : 'Material, fornecedor, NF ou frete';
     return <div className="tools movement-filters">
       <FilterField icon={Search}>
-        <input type="search" aria-label="Buscar material ou fornecedor" placeholder="Buscar material ou fornecedor"
-          value={movementSearch} onChange={e=>setMovementSearch(e.target.value)}/>
+        <input type="search" aria-label={searchLabel} placeholder={searchLabel} title={overview ? undefined : 'Combine partes do material, fornecedor, NF ou frete em qualquer ordem, por exemplo, cimento 451'}
+          value={overview ? dashboardSearch : movementSearch} onChange={e=>(overview ? setDashboardSearch : setMovementSearch)(e.target.value)}/>
       </FilterField>
       {!overview&&<FilterField icon={ListFilter}><select aria-label="Filtrar situação" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
         <option value="">Todas situações</option>
@@ -651,7 +676,7 @@ export default function Workspace() {
       </select></FilterField>}
     </div>;
   };
-  const invoicedEntries = new Set(planningInvoices(data.shipments,data.receipts).map(invoice=>invoice.entry));
+  const invoicedEntries = new Set(invoices.map(invoice=>invoice.entry));
   const canDeletePlanning = state.canManageProfiles;
   const planningData = data;
   function planningTable() {
@@ -660,31 +685,31 @@ export default function Workspace() {
         const material=materials.get(e.material);
         const balance = planningBalance(e,actual+(pendingQuantities?.get(e.id) ?? 0));
         const invoiced = invoicedEntries.has(e.id);
-        const urgent = getOrderType(e)==='urgent' && !invoiced;
+        const urgent = !e.canceled && getOrderType(e)==='urgent' && !invoiced;
         const linked = canPlan && hasPlanningLinks(planningData,e.id);
         const canDeleteEntry = canDeletePlanning && !linked;
         const openEntry = !e.canceled && !e.closed && label!=='Entregue';
-        const canEditEntry = canPlan && openEntry;
+        const canEditEntry = canPlan && openEntry && !linked;
         const canRegisterDelivery = openEntry && balance>0 && (planning || canPlan) && canDeliver && Boolean(profile && allowed(profile,e));
         const canRegisterReceipt = openEntry && (planning || canPlan) && canReceive;
         return <tr key={e.id} className={urgent?'urgent-planning-entry':undefined}><DateCell date={e.date}/><MaterialCell code={e.material} material={material}/>
-          <SupplierCell supplier={e.supplier} orderKinds={[getOrderType(e)]}/>
+          <SupplierCell supplier={e.supplier} code={getSupplierDetails(planningData,e.supplier)?.code}/>
           {quantityCell(e.quantity,material?.unit)}
           {quantityCell(actual,material?.unit)}
           {quantityCell(balance,material?.unit)}
-          <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone="gray"/>}</td>
+          <td>{invoiced ? <Badge label="Sim" tone={planningStatuses.Entregue.tone}/> : <Badge label="Não" tone={e.canceled ? planningStatuses.Cancelado.tone : "gray"}/>}</td>
           <td><Badge label={label} tone={planningStatuses[label].tone}/></td>
           <RowActions label="Ações da programação">
             <button type="button" onClick={()=>setOperation({kind:'planningReceiptDetails',entryId:e.id})}>Ver detalhes</button>
             <ItemAction available={canEditEntry} showUnavailable={showUnavailable}
-              reason="Programação encerrada, concluída ou cancelada" onClick={()=>setOperation({kind:'entry',id:e.id})}>Editar programação</ItemAction>
+              reason={linked ? 'A programação possui entregas ou recebimentos vinculados' : 'Programação encerrada, concluída ou cancelada'} onClick={()=>setOperation({kind:'entry',id:e.id})}>Editar programação</ItemAction>
             <ItemAction available={canRegisterDelivery} showUnavailable={showUnavailable}
               reason="Programação sem saldo disponível" onClick={()=>setOperation({kind:'shipment',entryId:e.id})}>Registrar entrega</ItemAction>
             <ItemAction available={canRegisterReceipt} showUnavailable={showUnavailable}
               reason="Programação sem saldo disponível" onClick={()=>registerPlanningReceipt(e.id)}>Registrar recebido</ItemAction>
             <ItemAction available={canPlan && Boolean(e.canceled)} showUnavailable={showUnavailable}
               reason="A programação precisa estar cancelada" onClick={()=>setOperation({kind:'undoCancel',id:e.id})}>Anular cancelamento</ItemAction>
-            <ItemAction available={canEditEntry && !linked} showUnavailable={showUnavailable} danger
+            <ItemAction available={canEditEntry} showUnavailable={showUnavailable} danger
               reason="O cancelamento exige uma programação em aberto e sem vínculos" onClick={()=>setOperation({kind:'cancel',id:e.id})}>Cancelar programação</ItemAction>
             <ItemAction available={canDeleteEntry} showUnavailable={showUnavailable} danger
               reason="A programação possui entregas ou recebimentos vinculados" onClick={()=>setOperation({kind:'deleteEntry',id:e.id})}>Excluir programação</ItemAction>
@@ -844,7 +869,7 @@ export default function Workspace() {
                 {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
                 <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
-                  <button type="button" onClick={()=>setOperation({kind:r ? 'receiptDetails' : 'shipmentDetails',id:movement.id})}>Ver detalhes</button>
+                  <button type="button" onClick={()=>setOperation({kind:r ? 'receiptDetails' : 'shipmentDetails',id:movement.id,receivedView:true})}>Ver detalhes</button>
                   {canReceive && (!r || showUnavailable) && <>
                     <ItemAction available={awaiting} showUnavailable={showUnavailable}
                       reason="A entrega precisa estar aguardando aprovação" onClick={()=>setOperation({kind:'receipt',shipmentId:movement.id})}>Aprovar entrega</ItemAction>

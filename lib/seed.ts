@@ -9,6 +9,9 @@ export function demoData(): Data {
     entries:[], shipments:[], receipts:[], conversions:[], profiles:[], holidays:[],
     pdfMaterialGroups:[], supplierDetails:{}, history:[], notifications:[]
   };
+  data.suppliers.forEach((name, index) => {
+    data.supplierDetails[name] = {code: String(10001 + index), responsible: "", email: "", contact: ""};
+  });
   const rows: [string, string, number, number][] = [
     ['20.014','Itaporanga',1,30], ['22.829','Said',1,45000], ['56.157','CRS',2,60], ['52.301','CSN',2,50000],
     ['21.275','Carrascoza',7,90000], ['20.014','Itaporanga',7,30], ['99.012','Belluno',8,30000], ['22.829','Said',9,45000],

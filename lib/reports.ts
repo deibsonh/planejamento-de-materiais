@@ -1,4 +1,4 @@
-import { calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, holidaysForMonth, monthLabel, pendingDeliveryQuantities, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
+import { calendarDays, currentPlanningDay, dateLabel, fmt, formatCode, getSupplierDetails, holidaysForMonth, monthLabel, pendingDeliveryQuantities, planningBalance, planningStatus, round, type Entry, type MaterialGroupSelection, type PlanningData, type Receipt, type Shipment } from './model';
 import { holidayBadge } from './calendar-holidays';
 
 export const REPORTS = {
@@ -35,6 +35,7 @@ export function reportAttachment(type: ReportType, month: string, format: string
 }
 type ReportCell = string | number;
 export type Report = {
+  equalNumericWidths?: boolean;
   columns: {label: string; numeric?: boolean}[];
   rows: ReportCell[][];
   title: string;
@@ -109,30 +110,45 @@ function materialsReport(data: PlanningData, month: string, entries: Entry[], qu
   rows.sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'pt-BR') || String(a[0]).localeCompare(String(b[0]), 'pt-BR'));
   return {
     title: REPORTS.materiais.title,
+    equalNumericWidths: true,
     subtitle: monthLabel(month),
     columns: [
       {label: 'Código'}, {label: 'Material'}, {label: 'Unidade'}, {label: 'Programado', numeric: true},
-      {label: 'Recebido no mês', numeric: true}, {label: 'Pendente na programação', numeric: true}
+      {label: 'Recebido', numeric: true}, {label: 'Pendente', numeric: true}
     ],
     rows
   };
 }
 
-function trackingReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>, pending: Map<string, number>): Report {
+export class MissingReportCodeError extends Error {}
+
+function trackingReport(data: PlanningData, month: string, entries: Entry[], quantities: Map<string, number>, pending: Map<string, number>, materialIds?: Set<string>): Report {
   const catalog = new Map(data.materials.map(material => [material.id, material]));
   const today = currentPlanningDay();
+  const order = new Map(Array.from(materialIds ?? catalog.keys(), (id, index) => [id, index]));
+  const rank = (entry: Entry) => order.get(entry.material) ?? order.size;
+  entries.sort((a, b) => rank(a) - rank(b) || a.material.localeCompare(b.material, 'pt-BR') || orderRecords(a, b));
+  const materialPageBreaks = new Set<number>();
   return {
+    materialPageBreaks,
     title: REPORTS.acompanhamento.title,
     subtitle: monthLabel(month),
     columns: [
-      {label: 'Data prevista'}, {label: 'Código'}, {label: 'Material'}, {label: 'Fornecedor'}, {label: 'Unidade'},
+      {label: 'Data'}, {label: 'Material'}, {label: 'Fornecedor'}, {label: 'Unidade'},
       {label: 'Programado', numeric: true}, {label: 'Recebido', numeric: true}, {label: 'Pendente', numeric: true},
       {label: 'Situação'}
     ],
-    rows: entries.sort(orderRecords).map(entry => {
+    rows: entries.map((entry, index) => {
+      if (index && entries[index - 1].material !== entry.material) materialPageBreaks.add(index);
+      const supplierCode = getSupplierDetails(data, entry.supplier)?.code?.trim();
+      if (!supplierCode) throw new MissingReportCodeError(`Informe o código do fornecedor ${entry.supplier} para exportar o acompanhamento.`);
       const material = catalog.get(entry.material);
+      if (!entry.material.trim()) throw new MissingReportCodeError(`Informe o código do material ${material?.name || 'da programação de ' + dateLabel(entry.date)} para exportar o acompanhamento.`);
       const actual = round(quantities.get(entry.id) ?? 0);
-      return [dateLabel(entry.date), entry.material, material?.name ?? entry.material, entry.supplier, material?.unit ?? '',
+      return [dateLabel(entry.date),
+        [formatCode(entry.material), material?.name].filter(Boolean).join(' - '),
+        `${formatCode(supplierCode)} - ${entry.supplier}`,
+        material?.unit ?? '',
         entry.quantity, actual, planningBalance(entry, actual+(pending.get(entry.id) ?? 0)), planningStatus(entry, actual, today)];
     })
   };
@@ -140,7 +156,7 @@ function trackingReport(data: PlanningData, month: string, entries: Entry[], qua
 
 function orderProgressReport(data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
   const catalog = new Map((group?.materials ?? data.materials).map(material => [material.id, material]));
-  const days = new Map(calendarDays(month).map(day => [day.iso, day.label]));
+  const days = new Map(reportDays(month).map(day => [day.iso, day.label]));
   const receiptsByEntry = new Map<string, {quantity: number; dates: Set<string>}>();
   for (const receipt of data.receipts) {
     for (const allocation of receipt.allocations) {
@@ -273,11 +289,12 @@ function zeroingReport(data: PlanningData, month: string, materialIds?: Set<stri
   };
 }
 
-function orderGroupRows(report: Report, materials: PlanningData['materials'], pageSize: number) {
+function orderGroupRows(report: Report, materials: PlanningData['materials'], pageSize?: number) {
   const order = new Map(materials.map((material,index) => [material.id,index]));
   const code = report.columns.findIndex(column => column.label === 'Código');
   const rank = (row: ReportCell[]) => order.get(String(row[code])) ?? -1;
   report.rows.sort((a,b) => rank(a)-rank(b));
+  if (!pageSize) return;
   const breaks = new Set<number>();
   let previousBatch = -1;
   report.rows.forEach((row,index) => {
@@ -300,7 +317,7 @@ function buildPlanningReport(type: 'materiais' | 'acompanhamento', data: Plannin
   const quantities = quantitiesByEntry(data.receipts);
   const reportData = materialIds ? {...data, receipts: data.receipts.filter(receipt => materialIds.has(receipt.material))} : data;
   const pending = pendingDeliveryQuantities(data);
-  return type === 'materiais' ? materialsReport(reportData, month, entries, quantities, pending) : trackingReport(data, month, entries, quantities, pending);
+  return type === 'materiais' ? materialsReport(reportData, month, entries, quantities, pending) : trackingReport(data, month, entries, quantities, pending, materialIds);
 }
 
 export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningData, month: string, group?: MaterialGroupSelection): Report {
@@ -309,7 +326,7 @@ export function buildReport(type: Exclude<ReportType, 'mensal'>, data: PlanningD
   const report = type === 'zeramento' ? zeroingReport(data, month, materialIds) : buildPlanningReport(type, data, month, materialIds);
   if (group) {
     report.subtitle += ' · ' + group.groupName;
-    orderGroupRows(report,group.materials,group.materialsPerPage);
+    if (type !== 'acompanhamento') orderGroupRows(report, group.materials, type === 'materiais' ? undefined : group.materialsPerPage);
   }
   formatMaterialCodes(report);
   return report;
@@ -339,4 +356,8 @@ export function createReportCsv(report: Report) {
 
 export function serializeReportCsv(records: ReportCell[][]) {
   return '\uFEFF' + records.map(row => row.map(csvCell).join(';')).join('\r\n') + '\r\n';
+}
+
+export function reportDays(month: string) {
+  return calendarDays(month).map(day => ({...day, label: day.label.replace(/-feira$/, '')}));
 }

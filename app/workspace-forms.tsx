@@ -20,7 +20,7 @@ const titles = {
   material:'Novo material', supplier:'Novo fornecedor', conversion:'Nova conversão', profile:'Configurar perfil',
   supplierMaterial:'Novo vínculo',
   holiday:'Novo feriado', productionDayException:'Nova exceção de produção', pdfMaterialGroup:'Novo grupo de materiais',
-  receiptDetails:'Detalhes do recebimento', shipmentDetails:'Detalhes da entrega', planningReceiptDetails:'Recebimentos da programação', historyDetails:'Detalhes do registro', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
+  receiptDetails:'Detalhes', shipmentDetails:'Detalhes', planningReceiptDetails:'Detalhes', historyDetails:'Detalhes do registro', rejectShipment:'Reprovar entrega', undoShipmentRejection:'Desfazer reprovação', revoke:'Excluir perfil', resetPassword:'Redefinir senha', setProfileActive:'Desativar perfil', setHolidayActive:'Desativar feriado'
 };
 const catalogOperations = {
   material:{editTitle:'Editar material',deleteTitle:'Excluir material',deleteAction:'deleteMaterial',subject:'o material'},
@@ -31,7 +31,7 @@ const catalogOperations = {
   holiday:{editTitle:'Editar feriado',deleteTitle:'Excluir feriado',deleteAction:'deleteHoliday',subject:'o feriado'},
   productionDayException:{editTitle:'Editar exceção de produção',deleteTitle:'Excluir exceção de produção',deleteAction:'deleteProductionDayException',subject:'a exceção'}
 };
-export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:string;entryId?:string} & (
+export type Operation = {id?:string;scope?:Scope;remove?:boolean;shipmentId?:string;entryId?:string;receivedView?:boolean} & (
   {kind:Exclude<keyof typeof titles,'setProfileActive'|'setHolidayActive'|'clearHistory'>} | {kind:'setProfileActive'|'setHolidayActive';id:string;active:boolean} | {kind:'clearHistory';historyIds:string[]}
 );
 type Props = {operation:Operation;profile:Profile;data:PlanningData;month:string;demo:boolean;onClose:()=>void;onSave:(input:Record<string,unknown>)=>Promise<void>;onError:(message:string)=>void;notification:ReactNode};
@@ -45,6 +45,22 @@ function parseQuantity(value:string) {
 function Field({label,children,wide=false}:{label:string;children:ReactNode;wide?:boolean}) {
   return <label className={wide?'wide':''}>{label}{children}</label>;
 }
+// Trate a data e o botão nativo do calendário como uma única parada de Tab.
+function handleDateTab(event: React.KeyboardEvent<HTMLFormElement>) {
+  if (event.key!=='Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const form = event.currentTarget;
+  if (!form.querySelector('input[type="date"]') || !(event.target instanceof HTMLElement)) return;
+  const fields = Array.from(form.querySelectorAll<HTMLElement>('input, select, textarea, button, a[href], [tabindex]'))
+    .filter(field=>field.tabIndex>=0 && !field.matches(':disabled') && !field.closest('[inert]') &&
+      field.getClientRects().length && getComputedStyle(field).visibility==='visible');
+  const index = fields.indexOf(event.target);
+  if (index<0) return;
+  const next = fields[index+(event.shiftKey ? -1 : 1)];
+  if (!next || !(event.target.matches('input[type="date"]') || next.matches('input[type="date"]'))) return;
+  event.preventDefault();
+  next.focus();
+}
+
 function Input({name,type='text',placeholder,initial,maxLength}:{name:string;type?:string;placeholder?:string;initial?:string|number;maxLength?:number}) {
   return <input name={name} type={type} placeholder={placeholder} defaultValue={initial} maxLength={maxLength} autoComplete="off"/>;
 }
@@ -97,7 +113,7 @@ function GroupedInput({code=false,maxDigits,onValueChange,placeholder='0,000',..
   }}/>;
 }
 function CodeInput({initial='',name='code',placeholder='Informe o código'}:{initial?:string;name?:string;placeholder?:string}) {
-  return <GroupedInput code name={name} defaultValue={formatCode(initial)} placeholder={placeholder} autoComplete="off"/>;
+  return <GroupedInput code required name={name} defaultValue={formatCode(initial)} placeholder={placeholder} autoComplete="off"/>;
 }
 function submittedCode(value:string,previous='') {
   const code = value.trim();
@@ -128,7 +144,7 @@ function supplierNameWithCode(data:PlanningData,name:string) {
 function materialNameWithCodeAndUnit(material:Material|string) {
   return typeof material==='string' ? formatCode(material) : `${material.name} · ${formatCode(material.id)} · ${material.unit}`;
 }
-function MovementDetails({data,profile,record}:{data:PlanningData;profile:Profile;record:Entry|Shipment|Receipt}) {
+function MovementDetails({data,profile,record,receivedView}:{data:PlanningData;profile:Profile;record:Entry|Shipment|Receipt;receivedView?:boolean}) {
   const receipt = 'allocations' in record ? record : undefined;
   const shipment = 'entry' in record ? record : undefined;
   const entry = !('unit' in record) ? record : undefined;
@@ -142,42 +158,56 @@ function MovementDetails({data,profile,record}:{data:PlanningData;profile:Profil
   const displayedShipmentIds = new Set(receipts.map(item=>item.shipment));
   const shipments = entry ? data.shipments.filter(item=>item.entry===entry.id && !displayedShipmentIds.has(item.id)) :
     shipment && !displayedShipmentIds.has(shipment.id) ? [shipment] : [];
-  const movements = [...receipts,...shipments].sort((a,b)=>b.date.localeCompare(a.date));
+  const deliveries = new Map(data.shipments.map(item=>[item.id,item]));
+  const movements = [...receipts,...shipments].sort((a,b)=>b.date.localeCompare(a.date)).map(movement=>{
+    const delivery = 'entry' in movement ? movement : deliveries.get(movement.shipment);
+    const approvedReceipt = 'allocations' in movement ? movement : undefined;
+    return {movement,delivery,approvedReceipt,receiver:approvedReceipt?.author ?? (delivery?.rejected ? delivery.rejectedBy : undefined)};
+  });
+  const orderIds = new Set(receipts.flatMap(item=>item.allocations.map(allocation=>allocation.entry)));
+  const linkedShipment = shipment ?? (receipt && deliveries.get(receipt.shipment));
+  if (linkedShipment) orderIds.add(linkedShipment.entry);
+  const orders = entry ? [entry] : data.entries.filter(order=>orderIds.has(order.id));
+  const plannedQuantity = orders.length ? `${fmt(orders.reduce((total,order)=>total+order.quantity,0))} ${unit}`.trim() : '—';
+  const distinctValues = (names:(string|undefined)[]) => [...new Set(names.filter(Boolean))].join(', ') || '—';
 
   return <>
-    <div className="form-grid">
+    <div className="form-grid movement-summary">
       <Field label="Material"><input readOnly value={materialNameWithCodeAndUnit(material ?? record.material)}/></Field>
       <Field label="Fornecedor"><input readOnly value={supplierNameWithCode(data,record.supplier)}/></Field>
-      <Field label="Entrega"><input readOnly value={dateLabel(record.date)}/></Field>
-      <Field label="Quantidade"><input readOnly value={quantity}/></Field>
+      <Field label={receivedView ? "Recebido" : entry ? "Data programado" : "Entrega"}><input readOnly value={dateLabel(record.date)}/></Field>
+      <Field label={receivedView || entry ? "Quantidade programada" : "Quantidade"}><input readOnly value={receivedView || entry ? plannedQuantity : quantity}/></Field>
+      <Field label="Tipo de pedido"><output>{distinctValues(orders.map(order=>orderTypes[getOrderType(order)]))}</output></Field>
+      <Field label="Programador"><output>{distinctValues(orders.map(order=>order.author))}</output></Field>
+      {!entry&&<>
+        <Field label="Entregador"><output>{distinctValues(movements.map(item=>item.delivery?.author))}</output></Field>
+        <Field label="Recebedor"><output>{distinctValues(movements.map(item=>item.receiver))}</output></Field>
+      </>}
     </div>
     {!movements.length&&<p className="info">Nenhuma entrega ou recebimento registrado</p>}
-    {movements.map(movement=>{
-      const approvedReceipt = 'allocations' in movement ? movement : undefined;
-      const delivery = 'entry' in movement ? movement : data.shipments.find(item=>item.id===movement.shipment);
+    {movements.map(({movement,delivery,approvedReceipt,receiver})=>{
       const deliveryOrder = 'entry' in movement ? data.entries.find(item=>item.id===movement.entry) : undefined;
+      const separateLoad = delivery?.separateForZeroing && hasOperationalAccess(profile);
+      const hasReceipt = !!approvedReceipt || data.receipts.some(item=>item.shipment===movement.id);
+      const awaitingApproval = !delivery?.rejected && !hasReceipt;
       const finalQuantity = approvedReceipt ? `${fmt(approvedReceipt.converted)} ${unit}`.trim() : undefined;
       const status = approvedReceipt ? `Recebido ${finalQuantity}` : delivery?.rejected ? 'Entrega reprovada' :
-        data.receipts.some(item=>item.shipment===movement.id) ? 'Entrega aprovada' : 'Aguardando aprovação';
+        hasReceipt ? 'Entrega aprovada' : 'Aguardando aprovação';
 
       return <details className="planning-receipt-details" key={`${approvedReceipt?'receipt':'shipment'}-${movement.id}`}>
         <summary>{status} · DIA {dateLabel(movement.date)}{movement.nf && ` · NF ${formatCode(movement.nf)}`}</summary>
         <div className="planning-receipt-content">
           <div className="form-grid">
-            <Field label="Quantidade na nota fiscal"><input readOnly value={fmt(movement.quantity)}/></Field>
-            <Field label="Unidade na nota fiscal"><input readOnly value={REGISTERED_UNITS.find(item=>item.value===movement.unit)?.label ?? movement.unit}/></Field>
-            <Field label="Número da nota fiscal"><input readOnly value={formatCode(movement.nf || '—')}/></Field>
-            <Field label="Número do frete"><input readOnly value={formatCode(movement.freight || '—')}/></Field>
-            <Field label="Entrega"><input readOnly value={dateLabel(movement.date)}/></Field>
-            <Field label="Registrado por"><input readOnly value={delivery?.author ?? movement.author}/></Field>
-            {approvedReceipt&&<>
-              <Field label="Quantidade final"><input readOnly value={finalQuantity}/></Field>
-              <Field label="Fator aplicado"><input readOnly value={approvedReceipt.operation==='identity' ? '× 1' : `${approvedReceipt.operation==='divide'?'÷':'×'} ${fmt(approvedReceipt.factor,8)}`}/></Field>
+            {entry && <>
+              <Field label="Entregador"><input readOnly value={delivery?.author || '—'}/></Field>
+              <Field label="Recebedor"><input readOnly value={receiver || '—'}/></Field>
             </>}
-            {delivery?.separateForZeroing&&hasOperationalAccess(profile)&&<Field label="Carga separada"><input readOnly value="Sim"/></Field>}
+            <Field label="Quantidade na nota fiscal"><input readOnly value={`${fmt(movement.quantity)} ${movement.unit}`.trim()}/></Field>
+            {!entry&&!receivedView&&!approvedReceipt&&<Field label="Data da entrega"><input readOnly value={dateLabel(movement.date)}/></Field>}
+            <Field label="Número do frete"><input readOnly value={formatCode(movement.freight || '—')}/></Field>
             {delivery?.notes&&<Field label="Observações" wide><textarea readOnly rows={3} value={delivery.notes}/></Field>}
           </div>
-          {(approvedReceipt?.allocations.length || deliveryOrder) ? <div className="allocation">
+          {!(entry && awaitingApproval) && (approvedReceipt?.allocations.length || deliveryOrder) ? <div className="allocation">
             <div className="allocation-title"><h3>Pedidos relacionados</h3></div>
             {approvedReceipt?.allocations.map(allocation=>{
               const order = data.entries.find(item=>item.id===allocation.entry);
@@ -186,12 +216,16 @@ function MovementDetails({data,profile,record}:{data:PlanningData;profile:Profil
                   <Field label="Pedido"><input readOnly value={`${order ? dateLabel(order.date) : 'Pedido indisponível'} · ${fmt(allocation.balanceBefore)} ${unit}`.trim()}/></Field>
                   <Field label="Quantidade"><input readOnly value={`${fmt(allocation.quantity)} ${unit}`.trim()}/></Field>
                 </div>
+                {separateLoad&&<p className="info">Carga separada</p>}
                 {allocation.close&&<p className="info">Saldo encerrado</p>}
               </div>;
             })}
-            {deliveryOrder&&<div className="allocation-row form-grid">
-              <Field label="Pedido"><input readOnly value={dateLabel(deliveryOrder.date)}/></Field>
-              <Field label="Quantidade programada"><input readOnly value={`${fmt(deliveryOrder.quantity)} ${unit}`.trim()}/></Field>
+            {deliveryOrder&&<div className="allocation-row">
+              <div className="form-grid">
+                <Field label="Pedido"><input readOnly value={dateLabel(deliveryOrder.date)}/></Field>
+                <Field label="Quantidade programada"><input readOnly value={`${fmt(deliveryOrder.quantity)} ${unit}`.trim()}/></Field>
+              </div>
+              {separateLoad&&<p className="info">Carga separada</p>}
             </div>}
           </div> : null}
         </div>
@@ -291,11 +325,12 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
   const pendingQuantities = movementForm ? pendingDeliveryQuantities(data,kind==='shipment' ? shipment?.id : receiptShipment?.id) : undefined;
   // A programação inclui a nota em aprovação. A alocação precisa mantê-la disponível.
   const scheduledPending = pendingShipment ? pendingDeliveryQuantities(data) : undefined;
+  const orderBalance = (entry:Entry) => round(entry.quantity-received(data,entry.id)-(pendingQuantities?.get(entry.id) ?? 0));
   const displayedBalance = (entry:Entry) => scheduledPending
     ? planningBalance(entry,received(data,entry.id)+(scheduledPending.get(entry.id) ?? 0))
-    : balanceFor(entry);
-  const balanceFor = (entry:Entry) => round(entry.quantity-received(data,entry.id)-(pendingQuantities?.get(entry.id) ?? 0)
-    +(previousAllocations.get(entry.id)?.quantity ?? 0));
+    : Math.max(0,orderBalance(entry));
+  // Apenas a validação e a distribuição podem reutilizar a quantidade já recebida.
+  const balanceFor = (entry:Entry) => round(orderBalance(entry)+(previousAllocations.get(entry.id)?.quantity ?? 0));
   const available = data.entries.filter(entry=>entry.supplier===supplier && entry.material===material &&
     (entry.id===lockedEntryId || previousAllocations.has(entry.id) || (!entry.canceled && !entry.closed && balanceFor(entry)>0))).sort((a,b)=>a.date.localeCompare(b.date));
   function allocateOrder(rows:AllocationRow[],index:number,entryId:string,measurement=receiptMeasurement(unit)) {
@@ -481,7 +516,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
     </select>
   </Field>;
   return <dialog ref={dialog} className={kind==='entryMonth'?'dialog planning-dialog':'dialog'} aria-labelledby="operation-title" onCancel={e=>{e.preventDefault();if(!saving)onClose();}} onClick={e=>{if(e.target===dialog.current&&!saving)onClose();}}>
-    <form className="dialog-content" noValidate onSubmit={submit} onChange={clearChangedFieldError}>
+    <form className="dialog-content" onKeyDown={handleDateTab} noValidate onSubmit={submit} onChange={clearChangedFieldError}>
       <div className="dialog-head">
         <h2 id="operation-title">{title}</h2>
         <button type="button" className="icon-button" aria-label="Fechar" disabled={saving} onClick={onClose}><X size={20}/></button>
@@ -733,7 +768,7 @@ export function OperationForm({operation,profile,data,month,demo,onClose,onSave,
         {kind==='revoke'&&<p>Excluir o perfil de {existingProfile?.name}? O histórico dos lançamentos continuará disponível</p>}
         {kind==='setProfileActive'&&<p>{title} de {existingProfile?.name}? {!operation.active&&'As sessões desse perfil serão encerradas'}</p>}
         {kind==='setHolidayActive'&&<p>{title} {catalogName}?</p>}
-        {detailsRecord&&<MovementDetails data={data} profile={profile} record={detailsRecord}/>}
+        {detailsRecord&&<MovementDetails data={data} profile={profile} record={detailsRecord} receivedView={operation.receivedView}/>}
         {kind==='historyDetails'&&(historyRecord ? <>
           <Field label="Data e hora"><input readOnly value={dateTimeLabel(historyRecord.date)}/></Field>
           <Field label="Responsável"><input readOnly value={historyRecord.author}/></Field>

@@ -115,7 +115,7 @@ export const operationFormInputs:Partial<Record<string,z.ZodType>> = {
 
 export const supplierFormInput = (previousName?:string) => z.object({
   name:catalogNameInput('do fornecedor',previousName),
-  code:optionalText(180,'Informe um código com até 180 caracteres'),
+  code:requiredText('Informe o código do fornecedor','Informe um código de fornecedor com até 180 caracteres'),
   responsible:optionalText(180,'Informe um nome de responsável com até 180 caracteres'),
   email:z.union([z.literal(''),accountInput.shape.email],{error:'Informe um e-mail válido'}).optional(),
   contact:optionalText(180,'Informe um contato com até 180 caracteres')

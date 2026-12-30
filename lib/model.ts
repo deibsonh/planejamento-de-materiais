@@ -30,7 +30,7 @@ export function hasPlanningLinks(data: Pick<PlanningData,'shipments'|'receipts'>
   return data.shipments.some(shipment=>shipment.entry===entryId) ||
     data.receipts.some(receipt=>receipt.allocations.some(allocation=>allocation.entry===entryId));
 }
-export type Shipment = Scope & { converted?: number; id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; creatorId:string; entry: string; rejected?: boolean; separateForZeroing?: boolean; registeredAt: string };
+export type Shipment = Scope & { converted?: number; id: string; date: string; quantity: number; unit: string; nf: string; freight: string; notes: string; author: string; creatorId:string; entry: string; rejected?: boolean; rejectedBy?: string; separateForZeroing?: boolean; registeredAt: string };
 type PlanningInvoice = Pick<Shipment,'id'|'quantity'|'unit'|'nf'|'freight'|'notes'> & {
   entry:string; date:string; allocatedQuantity?:number;
 };
