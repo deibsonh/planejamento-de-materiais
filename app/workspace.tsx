@@ -7,7 +7,7 @@ import { PasswordField } from './password-field';
 import { clearChangedFieldError, clearFormFieldErrors, highlightFormField } from './form-validation';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowRight, Bell, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, Clock3, Container, Ellipsis, FileText, Flame, FlaskConical, Fuel, Gem, Grid3x3, Grip, History, Hourglass, Info, ListFilter, Tags, KeyRound, LayoutDashboard, LogOut, Menu, Mountain, Package, PackageCheck, Plus, Search, Settings2, Shapes, SprayCan, Trash2, TriangleAlert, TreePine, Truck, UserRound, Users, X, type LucideIcon } from 'lucide-react';
-import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, dateTimeLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, orderTypes, pendingDeliveryQuantities, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, type PlanningData, type MaterialType, type OrderType, type Profile } from '@/lib/model';
+import { ACCESS_LEVELS, PROFILE_ROLES, allowed, canManageOperation, canManageProfiles, canManageReportGroups, currentMonth, currentPlanningDay, dateLabel, dateTimeLabel, fmt, formatCode, getOrderType, getPdfMaterials, getSupplierDetails, hasAdministrationAccess, hasPlanningLinks, monthLabel, pendingDeliveryQuantities, planningBalance, planningInvoices, planningStatus, productionDayLabels, received, shipmentQuantityInMaterialUnit, type PlanningData, type MaterialType, type Profile } from '@/lib/model';
 import { REPORTS, type ReportType } from '@/lib/reports';
 import { demoMonth } from '@/lib/seed';
 import { changePasswordFormInput, loginFormInput } from '@/lib/form-input';
@@ -163,10 +163,9 @@ function MaterialCell({code,material}:{code:string;material?:PlanningData['mater
   const formattedCode = formatCode(code);
   return <td><div className="material-cell"><MaterialIcon type={material?.type}/><div><strong>{material?.name || formattedCode}</strong>{material?.name&&<small>{formattedCode}</small>}</div></div></td>;
 }
-function SupplierCell({supplier,orderKinds=[],code}:{supplier:string;orderKinds?:OrderType[];code?:string}) {
+function SupplierCell({supplier,code}:{supplier:string;code?:string}) {
   return <td className="supplier-cell"><strong>{supplier}</strong>
     {code && <small>{formatCode(code)}</small>}
-    {orderKinds.length>0 && <small>{orderKinds.map(kind=>`Pedido ${orderTypes[kind].toLowerCase()}`).join(' · ')}</small>}
   </td>;
 }
 function Badge({label,tone}:{label:string;tone:string}) {
@@ -640,8 +639,6 @@ export default function Workspace() {
     Number(a.annual)-Number(b.annual) || b.date.localeCompare(a.date)
   );
   const profileInitials = profile.name.trim().slice(0,2).toUpperCase();
-  const entriesById = new Map(tab==='Entregas' || tab==='Recebidos' ? data.entries.map(entry=>[entry.id,entry]) : []);
-  const linkedOrderKind = (entryId:string) => getOrderType(entriesById.get(entryId));
   const matchesMovement = (record:{supplier:string;material:string;nf:string;freight:string}) =>
     matchesSearch(record,[record]);
   const deliveryRows = tab==='Entregas' ? shipments.filter(matchesMovement).reverse().map(shipment=>({
@@ -833,7 +830,7 @@ export default function Workspace() {
           <PaginatedTable key={paginationKey} label="entregas" tableClassName="movement-table delivery-receipt-table registered-deliveries-table" pageSize={planningPageSize} onPageSizeChange={setPlanningPageSize}
             columns={['Entrega','Material','Fornecedor','Nota fiscal','Frete','Quantidade','Situação','Ações']}
             items={deliveryRows} preserveOrder renderRow={({shipment:s,situation})=>
-              <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} orderKinds={[linkedOrderKind(s.entry)]}/>
+              <tr key={s.id}><DateCell date={s.date}/><MaterialCell code={s.material} material={materials.get(s.material)}/><SupplierCell supplier={s.supplier} code={getSupplierDetails(data,s.supplier)?.code}/>
                 <td>{formatCode(s.nf || blank)}</td><td>{formatCode(s.freight || blank)}</td>{quantityCell(s.quantity,s.unit)}
                 <td><Badge label={situation} tone={receiptStatuses[situation]}/></td>
                 <RowActions label="Ações da entrega">
@@ -861,12 +858,13 @@ export default function Workspace() {
               const movement = 'shipment' in row ? row.shipment : row.receipt;
               const awaiting = !r && row.situation==='Aguardando';
               const rejected = !r && row.situation==='Reprovado';
-              const orderKinds = 'shipment' in row ? [linkedOrderKind(row.shipment.entry)] :
-                [...new Set(row.receipt.allocations.map(({entry})=>linkedOrderKind(entry)))];
-              return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={materials.get(movement.material)}/>
-                <SupplierCell supplier={movement.supplier} orderKinds={orderKinds}/>
+              const material = materials.get(movement.material);
+              const converted = 'shipment' in row ? row.shipment.converted ?? shipmentQuantityInMaterialUnit(data,row.shipment) :
+                row.receipt.converted;
+              return <tr key={movement.id}><DateCell date={row.date}/><MaterialCell code={movement.material} material={material}/>
+                <SupplierCell supplier={movement.supplier} code={getSupplierDetails(data,movement.supplier)?.code}/>
                 <td>{formatCode(movement.nf || blank)}</td><td>{formatCode(movement.freight || blank)}</td>
-                {r ? quantityCell(r.converted,materials.get(r.material)?.unit) : <td>{blank}</td>}
+                {quantityCell(converted ?? movement.quantity,converted===undefined ? movement.unit : material?.unit)}
                 <td><Badge label={row.situation} tone={receiptStatuses[row.situation]}/></td>
                 <RowActions label={r ? 'Ações do recebimento' : 'Ações da entrega'}>
                   <button type="button" onClick={()=>setOperation({kind:r ? 'receiptDetails' : 'shipmentDetails',id:movement.id,receivedView:true})}>Ver detalhes</button>

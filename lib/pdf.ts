@@ -33,7 +33,7 @@ function monthlyCalendar({month, holidays: holidayDates, entries, materials, gro
   return { title, subtitle, days, holidays, columns, headings, units, values };
 }
 
-function calendarPages(schedule: MonthlySchedule) {
+function calendarWithTotals(schedule: MonthlySchedule) {
   const calendar = monthlyCalendar(schedule);
   const totalLabels = calendar.columns.map((material, index) => {
     if (!material.id) return '';
@@ -42,7 +42,11 @@ function calendarPages(schedule: MonthlySchedule) {
     return fmt(quantity, material.unit === 'kg' ? 0 : 3) + ' ' + calendar.units[index];
   });
   const holidayLabels = calendar.days.filter(day => calendar.holidays.has(day.iso)).map(day => holidayBadge(day.iso, day.label));
+  return {...calendar, totalLabels, holidayLabels};
+}
 
+function calendarPages(schedule: MonthlySchedule) {
+  const calendar = calendarWithTotals(schedule);
   return [calendar.days.slice(0, 15), calendar.days.slice(15)].map((days, index) => {
     const values = index === 0 ? calendar.values.slice(0, 15) : calendar.values.slice(15);
     return {
@@ -50,8 +54,8 @@ function calendarPages(schedule: MonthlySchedule) {
       subtitle: `${calendar.subtitle} · ${index + 1}ª quinzena`,
       days,
       values,
-      totalLabels: index === 1 ? totalLabels : undefined,
-      holidayLabels: index === 1 ? holidayLabels : undefined
+      totalLabels: index === 1 ? calendar.totalLabels : undefined,
+      holidayLabels: index === 1 ? calendar.holidayLabels : undefined
     };
   });
 }
@@ -88,7 +92,7 @@ type CalendarPainter = {
   text: (value: string, x: number, y: number, color: string, centered: boolean) => void;
 };
 
-function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: jsPDF, painter: CalendarPainter) {
+function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: jsPDF, painter: CalendarPainter, pageHeight = Infinity) {
   const { title, subtitle, days, holidays, holidayLabels, columns, headings, totalLabels, values } = calendar;
   const left = 8;
   const width = doc.internal.pageSize.getWidth() - 2 * left;
@@ -105,7 +109,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
   const text = (value: string, x: number, y: number, color: string, centered = false) =>
     painter.text(value, x, y, color, centered);
   const rowWeights = values.map(row => Math.max(1, ...row.map(lines => lines.length)));
-  const bodyHeight = doc.internal.pageSize.getHeight() - 8 - bodyTop - totalRowHeight - holidaySpace;
+  const bodyHeight = pageHeight - 8 - bodyTop - totalRowHeight - holidaySpace;
   const rowHeight = Math.min(8.5, bodyHeight / rowWeights.reduce((sum, count) => sum + count, 0));
   const bodyFontSize = Math.min(10, rowHeight * 2.15);
 
@@ -181,6 +185,7 @@ function drawCalendar(calendar: ReturnType<typeof calendarPages>[number], doc: j
       }
     }, holidayLabels, left, y + 3, width, 1, {heading: bodyFontSize, badge: bodyFontSize});
   }
+  return y + holidaySpace + 8;
 }
 
 export function createMonthlyPdf(schedule: MonthlySchedule) {
@@ -202,19 +207,16 @@ export function createMonthlyPdf(schedule: MonthlySchedule) {
   };
   pages.forEach((page, index) => {
     if (index > 0) doc.addPage();
-    drawCalendar(page, doc, painter);
+    drawCalendar(page, doc, painter, doc.internal.pageSize.getHeight());
   });
   return doc.output('arraybuffer');
 }
 
 export async function createMonthlyPng(schedule: MonthlySchedule) {
-  const pages = calendarPages(schedule);
+  const calendar = calendarWithTotals(schedule);
   const doc = calendarDocument();
   const width = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const height = pageHeight * pages.length;
   const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(width * 6)}" height="${Math.round(height * 6)}" viewBox="0 0 ${width} ${height}">`,
     '<rect width="100%" height="100%" fill="#ffffff"/>',
     '<g font-family="Arial, Liberation Sans, sans-serif" xml:space="preserve">'
   ];
@@ -231,12 +233,9 @@ export async function createMonthlyPng(schedule: MonthlySchedule) {
       parts.push(`<text x="${x}" y="${y}" fill="${color}" font-size="${size}" font-weight="${weight}" text-anchor="${centered ? 'middle' : 'start'}">${xmlText(value)}</text>`);
     }
   };
-  pages.forEach((page, index) => {
-    parts.push(`<g transform="translate(0 ${index * pageHeight})">`);
-    drawCalendar(page, doc, painter);
-    parts.push('</g>');
-  });
-  parts.push('</g></svg>');
-  const png = await sharp(Buffer.from(parts.join(''))).png().toBuffer();
+  const height = drawCalendar(calendar, doc, painter);
+  const scale = Math.min(6, 16000 / height);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.max(1, Math.round(width * scale))}" height="${Math.round(height * scale)}" viewBox="0 0 ${width} ${height}">${parts.join('')}</g></svg>`;
+  const png = await sharp(Buffer.from(svg)).png().toBuffer();
   return Uint8Array.from(png).buffer;
 }

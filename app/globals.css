@@ -499,21 +499,23 @@ label:has(:is(input,select,textarea):disabled){cursor:not-allowed}
 .planning-receipt-details{border:1px solid var(--line);border-radius:9px;background:var(--surface-subtle)}
 .planning-receipt-details summary{padding:11px 12px;cursor:pointer;font-size:13px;font-weight:650}
 .planning-receipt-content{display:grid;gap:11px;padding:0 12px 12px}
+.planning-receipt-content>.form-grid{align-items:start}
+.movement-note{margin:10px 0 0;font-size:12px;font-weight:400}
 .allocation-title h3{font-size:13px}
 .allocation-title p,.info{color:var(--muted);font-size:12px;margin-top:3px;line-height:1.45}
 .permission-heading,.allocation>.allocation-title{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
 .permission-heading .text-button,.allocation>.allocation-title .text-button{margin-inline-start:auto}
 .permissions select:has(option[value=""]:checked){color:var(--muted)}
 .allocation-row{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:9px}
+.allocation-grid{align-items:start}
 .allocation-grid:has(>.icon-button){grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
-.allocation-grid>.icon-button{align-self:end}
+.allocation-grid>.icon-button{margin-top:20px}
 .allocation-notice{grid-column:1/span 2;margin-top:0}
-.allocation-close{grid-column:2}
 @media(max-width:480px){
   .planning-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dialog .form-grid{grid-template-columns:minmax(0,1fr)}
-  .dialog .allocation-close,.dialog .allocation-notice{grid-column:1}
-  .dialog .allocation-grid>.icon-button{justify-self:end}
+  .dialog .allocation-notice{grid-column:1}
+  .dialog .allocation-grid>.icon-button{justify-self:end;margin-top:0}
   .form-content input[type=date]{min-width:0}
 }
 .form-content label.check{display:flex;align-items:center;gap:6px;margin-top:7px}

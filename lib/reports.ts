@@ -41,6 +41,8 @@ export type Report = {
   title: string;
   subtitle: string;
   materialPageBreaks?: Set<number>;
+  subtotalRows?: Set<number>;
+  statusSummaryRows?: Set<number>;
   calendar?: DeliveryCalendar;
 };
 
@@ -129,28 +131,57 @@ function trackingReport(data: PlanningData, month: string, entries: Entry[], qua
   const rank = (entry: Entry) => order.get(entry.material) ?? order.size;
   entries.sort((a, b) => rank(a) - rank(b) || a.material.localeCompare(b.material, 'pt-BR') || orderRecords(a, b));
   const materialPageBreaks = new Set<number>();
+  const subtotalRows = new Set<number>();
+  const statusSummaryRows = new Set<number>();
+  const rows: ReportCell[][] = [];
+  const statuses = ['Entregue', 'Parcial', 'Pendente', 'Atrasado', 'Cancelado'] as const;
+  const counts = new Map<(typeof statuses)[number], number>();
+  let orders = 0;
+  let plannedTotal = 0;
+  let receivedTotal = 0;
+  let pendingTotal = 0;
+
+  entries.forEach((entry, index) => {
+    if (index && entries[index - 1].material !== entry.material) materialPageBreaks.add(rows.length);
+    const supplierCode = getSupplierDetails(data, entry.supplier)?.code?.trim();
+    if (!supplierCode) throw new MissingReportCodeError(`Informe o código do fornecedor ${entry.supplier} para exportar o acompanhamento.`);
+    const material = catalog.get(entry.material);
+    if (!entry.material.trim()) throw new MissingReportCodeError(`Informe o código do material ${material?.name || 'da programação de ' + dateLabel(entry.date)} para exportar o acompanhamento.`);
+    const actual = round(quantities.get(entry.id) ?? 0);
+    const balance = planningBalance(entry, actual + (pending.get(entry.id) ?? 0));
+    const status = planningStatus(entry, actual, today);
+    const label = [formatCode(entry.material), material?.name].filter(Boolean).join(' - ');
+    const unit = material?.unit ?? '';
+    rows.push([dateLabel(entry.date), unit ? `${label} • ${unit}` : label,
+      `${formatCode(supplierCode)} - ${entry.supplier}`, entry.quantity, actual, balance, status]);
+
+    orders++;
+    plannedTotal += entry.quantity;
+    receivedTotal += actual;
+    pendingTotal += balance;
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+    if (entries[index + 1]?.material === entry.material) return;
+
+    subtotalRows.add(rows.length);
+    rows.push(['Total', '', '', round(plannedTotal), round(receivedTotal), round(pendingTotal), orders]);
+    statusSummaryRows.add(rows.length);
+    rows.push(['', ...statuses.map(value => `${value}: ${counts.get(value) ?? 0}`), '']);
+    orders = plannedTotal = receivedTotal = pendingTotal = 0;
+    counts.clear();
+  });
+
   return {
     materialPageBreaks,
+    subtotalRows,
+    statusSummaryRows,
     title: REPORTS.acompanhamento.title,
     subtitle: monthLabel(month),
     columns: [
-      {label: 'Data'}, {label: 'Material'}, {label: 'Fornecedor'}, {label: 'Unidade'},
+      {label: 'Data'}, {label: 'Material'}, {label: 'Fornecedor'},
       {label: 'Programado', numeric: true}, {label: 'Recebido', numeric: true}, {label: 'Pendente', numeric: true},
       {label: 'Situação'}
     ],
-    rows: entries.map((entry, index) => {
-      if (index && entries[index - 1].material !== entry.material) materialPageBreaks.add(index);
-      const supplierCode = getSupplierDetails(data, entry.supplier)?.code?.trim();
-      if (!supplierCode) throw new MissingReportCodeError(`Informe o código do fornecedor ${entry.supplier} para exportar o acompanhamento.`);
-      const material = catalog.get(entry.material);
-      if (!entry.material.trim()) throw new MissingReportCodeError(`Informe o código do material ${material?.name || 'da programação de ' + dateLabel(entry.date)} para exportar o acompanhamento.`);
-      const actual = round(quantities.get(entry.id) ?? 0);
-      return [dateLabel(entry.date),
-        [formatCode(entry.material), material?.name].filter(Boolean).join(' - '),
-        `${formatCode(supplierCode)} - ${entry.supplier}`,
-        material?.unit ?? '',
-        entry.quantity, actual, planningBalance(entry, actual+(pending.get(entry.id) ?? 0)), planningStatus(entry, actual, today)];
-    })
+    rows
   };
 }
 
@@ -340,11 +371,14 @@ function csvCell(value: ReportCell) {
 
 export function createReportCsv(report: Report) {
   const padding = report.columns.slice(1).map(() => '');
+  const rows = report.rows.filter((_, index) =>
+    !report.subtotalRows?.has(index) && !report.statusSummaryRows?.has(index)
+  );
   const records: ReportCell[][] = [
     [report.title, ...padding],
     [report.subtitle, ...padding],
     report.columns.map(column => column.label.toLocaleUpperCase('pt-BR')),
-    ...report.rows
+    ...rows
   ];
   if (report.calendar?.holidays.length) {
     records.push(['', ...padding], ['FERIADOS', ...padding], ...report.calendar.holidays.map(holiday =>
